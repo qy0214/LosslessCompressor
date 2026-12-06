@@ -10,11 +10,15 @@ PyInstaller 以 __main__ 运行脚本时 __package__ 为空，相对导入会直
     LosslessCompressor.exe
 此时不开窗口，而是：导入全部模块 -> 离屏构造主窗口 -> 用 vendor 里的
 jpegtran/oxipng 真的压缩一张图 -> 校验产物存在且非空且像素一致 ->
-打印结果并以退出码 0 结束。任何异常都以非 0 退出码 + stderr traceback 结束。
+以**退出码 0** 结束；任何失败都以**非 0 退出码**结束。
+
+判据只认**退出码**：GUI 子系统（console=False）下 sys.stdout / sys.stderr 可能为 None，
+stderr 判据在窗口模式下无法失败，因此不可用作判据。为了让失败有可读现场，
+自检**总是**把完整输出（含失败时的 traceback）写进一个报告文件。
 
 可选环境变量：
     LOSSLESS_COMPRESSOR_SELFTEST=1              开启自检模式
-    LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>  自检输出同时追加到该文件
+    LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>  自检输出写到这个文件（默认在临时目录）
     LOSSLESS_COMPRESSOR_SELFTEST_OUT=<目录>    自检压缩产物落到该目录，便于外部核对
 """
 from __future__ import annotations
@@ -36,39 +40,55 @@ SELFTEST_ENV = "LOSSLESS_COMPRESSOR_SELFTEST"
 REPORT_ENV = "LOSSLESS_COMPRESSOR_SELFTEST_REPORT"
 OUT_ENV = "LOSSLESS_COMPRESSOR_SELFTEST_OUT"
 
+DEFAULT_REPORT_NAME = "lossless_compressor_selftest.log"
 
-def _emit(line: str) -> None:
-    """输出一行。
 
-    窗口模式（console=False）下 sys.stdout 可能是 None，
-    所以先写报告文件（如果指定了），再尽力写 stdout。
+def _report_path() -> str:
+    """自检报告文件路径。
+
+    窗口模式（console=False）下 sys.stdout / sys.stderr 可能是 None，
+    失败现场无处可写，所以自检总是把输出写进一个报告文件。
+    """
+    configured = os.environ.get(REPORT_ENV)
+    if configured:
+        return configured
+    return str(Path(tempfile.gettempdir()) / DEFAULT_REPORT_NAME)
+
+
+def _write_report(text: str) -> None:
+    """追加写入报告文件（失败也不能抛）。"""
+    try:
+        with open(_report_path(), "a", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError:
+        pass
+
+
+def _emit(line: str, stream: str = "stdout") -> None:
+    """输出一行到报告文件与指定流。
+
+    报告文件永远写；stdout/stderr 在窗口模式下可能是 None，必须判空。
     """
     text = line + "\n"
-    report = os.environ.get(REPORT_ENV)
-    if report:
+    _write_report(text)
+    targets = []
+    if stream in ("stdout", "both"):
+        targets.append(sys.stdout)
+    if stream in ("stderr", "both"):
+        targets.append(sys.stderr)
+    for target in targets:
+        if target is None:
+            continue
         try:
-            with open(report, "a", encoding="utf-8") as fh:
-                fh.write(text)
-        except OSError:
+            target.write(text)
+            target.flush()
+        except Exception:
             pass
-    stream = sys.stdout
-    if stream is None:
-        return
-    try:
-        stream.write(text)
-        stream.flush()
-    except Exception:
-        pass
 
 
 def _fail(reason: str) -> None:
-    """报告失败原因到 stdout 与 stderr。"""
-    _emit(f"[selftest] FAIL: {reason}")
-    try:
-        sys.stderr.write(f"[selftest] FAIL: {reason}\n")
-        sys.stderr.flush()
-    except Exception:
-        pass
+    """报告失败原因：报告文件 + stdout + stderr（能写哪个写哪个）。"""
+    _emit(f"[selftest] FAIL: {reason}", stream="both")
 
 
 def _pixels(data: bytes) -> bytes:
@@ -93,6 +113,8 @@ def _sample_image(size: int = 256):
 
 def _selftest() -> int:
     """自检：导入全部模块 -> 真实压缩 -> 打印结果。全部通过返回 0。"""
+    _emit(f"[selftest] report = {_report_path()}")
+
     # 1) 导入全部模块（含 UI 与全部引擎），确认没有导入期崩溃
     from lossless_compressor.core import paths
     from lossless_compressor.core.output import OutputMode
@@ -197,11 +219,8 @@ def main() -> int:
         try:
             return _selftest()
         except Exception:
-            traceback.print_exc()
-            try:
-                sys.stderr.flush()
-            except Exception:
-                pass
+            # 窗口模式下 stderr 可能为 None：traceback 必须写进报告文件
+            _emit(traceback.format_exc().rstrip("\n"), stream="both")
             _fail("自检过程抛出异常")
             return 1
 

@@ -24,7 +24,7 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 
 | 格式 | 无损优化 | 转换目标 | 依赖 |
 |---|---|---|---|
-| PNG | ✅ oxipng | ✅ | `pyoxipng` |
+| PNG | ✅ pyoxipng（oxipng 轮子） | ✅ | `pyoxipng` |
 | JPEG | ✅ jpegtran | ✅（目标） | `vendor/engines/jpegtran.exe`（libjpeg-turbo） |
 | GIF | ✅ gifsicle | — | `vendor/engines/gifsicle.exe` |
 | WebP | ✅（`lossless=True, exact=True`） | ✅ | Pillow |
@@ -34,6 +34,15 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | ICO | ✅ | — | Pillow |
 | HEIC / HEIF | ✅ | — | `pillow-heif` |
 | AVIF | ✅（需 `vendor/engines/avifenc.exe`，缺失时禁用） | ✅ | libavif 原生库 |
+
+> **当前代码实际调用的是哪条实现**：
+> PNG 走 **pyoxipng 轮子**（`engines/png.py` 里 `import oxipng`），
+> WebP 走 **Pillow**（`engines/webp.py` 里 `save(..., lossless=True, exact=True)`），
+> JPEG 走 **`vendor/engines/jpegtran.exe`**，GIF 走 **`vendor/engines/gifsicle.exe`**，
+> AVIF 走 **`vendor/engines/avifenc.exe`**。
+> `vendor/engines/oxipng.exe` 与 `vendor/engines/cwebp.exe` **当前没有被任何代码调用**
+> （全仓 `grep cwebp` 零命中，`find_tool` 只用于 jpegtran / gifsicle / avifenc），
+> 它们是**随包备用**：保留是为了将来切换到 CLI 实现或做离线兜底，合计约 2.2MB 死重。
 
 ### 关于 AVIF（重要）
 
@@ -124,17 +133,31 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 `dist/LosslessCompressor/_internal/vendor/engines/`，其中
 `jpeg62.dll` 与 `jpegtran.exe` 必须在同一目录。
 
+> **缺 `vendor/engines` 时构建会直接失败**（`build.spec` 里显式检查并中止），
+> 不会静默产出一个没有引擎的坏包。
+
 ## 打包产物自检（验收用）
 
 打包产物内置**自检模式**：不开窗口，而是导入全部模块 → 离屏构造主窗口 →
 用 vendor 里的 `jpegtran` / `oxipng` **真的压缩一张图** → 校验产物存在且非空、
-解码后像素与原图逐字节一致 → 打印结果并以**退出码 0** 结束。
+解码后像素与原图逐字节一致 → 打印结果 → 以**退出码 0** 结束。
+
+**判据只认退出码**：`0` = 通过，非 `0` = 失败。
+
+> ⚠️ 不能用 `& '...exe'; $LASTEXITCODE` 来取退出码：打包产物是 GUI 子系统
+> （`console=False`），PowerShell 5.1 的 `&` 对 GUI 程序**不等待、也不设置 `$LASTEXITCODE`**，
+> 取到的是空值，自检其实还在后台跑。必须用 `Start-Process -Wait`。
 
 ```powershell
 $env:QT_QPA_PLATFORM='offscreen'
 $env:LOSSLESS_COMPRESSOR_SELFTEST='1'
-& 'dist\LosslessCompressor\LosslessCompressor.exe'
-Write-Output ("EXITCODE=" + $LASTEXITCODE)
+$env:LOSSLESS_COMPRESSOR_SELFTEST_REPORT="$env:TEMP\lc_selftest.log"
+$p = Start-Process -FilePath '.\dist\LosslessCompressor\LosslessCompressor.exe' -PassThru -Wait `
+     -RedirectStandardOutput "$env:TEMP\lc_out.txt" `
+     -RedirectStandardError  "$env:TEMP\lc_err.txt"
+Write-Output ("EXITCODE=" + $p.ExitCode)   # 0 = 通过
+Get-Content "$env:TEMP\lc_out.txt"
+Get-Content "$env:TEMP\lc_selftest.log"
 ```
 
 可选环境变量：
@@ -142,11 +165,12 @@ Write-Output ("EXITCODE=" + $LASTEXITCODE)
 | 变量 | 作用 |
 |---|---|
 | `LOSSLESS_COMPRESSOR_SELFTEST=1` | 开启自检模式（不开窗口，成功时退出码 0） |
-| `LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>` | 自检输出同时追加到该文件 |
-| `LOSSLESS_COMPRESSOR_SELFTEST_OUT=<目录>` | 自检压缩产物落到该目录，便于外部核对 |
+| `LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>` | 自检输出（含失败时的 traceback）写到这个文件；默认 `%TEMP%\lossless_compressor_selftest.log` |
+| `LOSSLESS_COMPRESSOR_SELFTEST_OUT=<目录>` | 自检压缩产物落到该目录，便于外部核对产物路径与大小 |
 
-判定标准：**退出码为 0**，且 **stderr 里没有 `Traceback` / `ModuleNotFoundError`**。
-> 只看「进程还活着」不算通过：崩溃时窗口模式会弹错误对话框，进程并不会退出。
+> 失败现场以**报告文件**为准：GUI 子系统下 `sys.stdout` / `sys.stderr` 可能为 `None`，
+> stderr 判据在窗口模式下无法失败，所以不作为判据；自检会把完整输出与 traceback
+> 写进报告文件，失败时读它即可。
 
 ## 自检
 
@@ -167,26 +191,62 @@ Write-Output ("EXITCODE=" + $LASTEXITCODE)
 | PySide6-Essentials | LGPL-3.0 | 界面 |
 | Pillow | MIT-CMU | 编解码 |
 | pyoxipng (oxipng) | MIT | PNG 无损优化 |
-| mozjpeg-lossless-optimization | BSD-2 | JPEG 无损优化（**可选**回退路径，缺失时只用 jpegtran 主路径） |
-| pillow-heif | MIT | HEIC/HEIF 解码 |
+| mozjpeg-lossless-optimization | **BSD-3-Clause** | JPEG 无损优化（**可选**回退路径，缺失时只用 jpegtran 主路径） |
+| pillow-heif | **BSD-3-Clause** | HEIC/HEIF 解码 |
 | libavif (avifenc) | Apache-2.0 | AVIF 真无损（`vendor/engines/avifenc.exe`，缺失时禁用） |
 | PyInstaller | GPL-2.0-or-later（仅构建期使用，不随包分发） | 打包 |
 
+> 许可依据（来自已安装轮子的元数据，不是凭印象）：
+> `mozjpeg_lossless_optimization-1.3.3.dist-info/METADATA` → `License: BSD-3-Clause`；
+> `pillow_heif-1.9.0.dist-info/METADATA` → `License: BSD-3-Clause`
+> （同目录 `licenses/LICENSES_bundled.txt` 另行列出了 pillow-heif 随包原生库的许可）。
+
 ### 随包分发的第三方二进制（`vendor/engines/`）
 
-| 组件 | 许可 | 用途 |
-|---|---|---|
-| libjpeg-turbo（`jpegtran.exe` + `jpeg62.dll`） | BSD-3-Clause / IJG 双许可 | JPEG 无损优化 |
-| oxipng（`oxipng.exe`） | MIT / Apache-2.0 | PNG 无损优化 |
-| gifsicle（`gifsicle.exe`） | **GPL-2.0-or-later** | GIF 无损优化 |
-| libwebp（`cwebp.exe`） | BSD-3-Clause | WebP 编码 |
-| libavif（`avifenc.exe`） | Apache-2.0 | AVIF 真无损（缺失时该格式禁用） |
+| 组件 | 许可 | 来源 | 当前是否被调用 | 用途 |
+|---|---|---|---|---|
+| `jpegtran.exe` + `jpeg62.dll`（libjpeg-turbo 3.2.1） | BSD-3-Clause / IJG 双许可 | `vendor/engines` | ✅ 在用 | JPEG 无损优化 |
+| `gifsicle.exe` 1.93 | **GPL-2.0-or-later** | `vendor/engines` | ✅ 在用 | GIF 无损优化 |
+| `avifenc.exe`（libavif 1.4.2） | Apache-2.0 | `vendor/engines` | ✅ 在用 | AVIF 真无损 |
+| `oxipng.exe` 8.0.0 | MIT / Apache-2.0 | `vendor/engines` | ❌ **当前未调用** | 随包备用（PNG 现在走 pyoxipng 轮子） |
+| `cwebp.exe`（libwebp 1.2.1） | BSD-3-Clause | `vendor/engines` | ❌ **当前未调用** | 随包备用（WebP 现在走 Pillow） |
 
 > ⚠️ **gifsicle 是 GPL-2.0-or-later**，随包分发会触发 GPL 的分发义务
 > （例如提供 gifsicle 对应源码与完整许可证文本）。
 > 商业分发前请确认合规方案（例如改用兼容许可的替代实现，或替换 GIF 引擎）。
 
-各二进制的校验值记录在 `vendor/SHA256SUMS`。
+### 随包分发的原生库（`dist/LosslessCompressor/_internal/`）
+
+下表是**实测产物**逐个文件核对的结果（文件大小取自 `dist/.../_internal/`，
+版本取自 DLL 的 `VersionInfo` 或轮子的 `LICENSES_bundled.txt`）。
+
+| 文件（分发目录中） | 许可 | 来源 | 是否随包 | 用途 |
+|---|---|---|---|---|
+| `libx265-217-*.dll`（21.6 MB，x265 **4.3+1-e9b8812**） | **GPL-2.0-or-later**（x265 上游；另有商业授权） | pillow-heif 二进制轮子 | 是 | HEVC 编码（HEIC/HEIF 解码链依赖） |
+| `libheif-*.dll`（2.1 MB，libheif v1.23.7） | LGPL-3.0 | pillow-heif 二进制轮子 | 是 | HEIF 容器解析 |
+| `libde265-*.dll`（0.9 MB，libde265 v1.1.3） | LGPL-3.0 | pillow-heif 二进制轮子 | 是 | HEVC 解码 |
+| `libstdc++-6-*.dll`、`libgcc_s_seh-1-*.dll` | GPL-3.0-with-GCC-exception | pillow-heif 二进制轮子（MinGW-w64 运行时） | 是 | C++ 运行时 |
+| `libwinpthread-1-*.dll` | MIT / BSD | pillow-heif 二进制轮子（MinGW-w64 运行时） | 是 | POSIX 线程 |
+| `libcrypto-3.dll`、`libssl-3.dll`（OpenSSL **3.0.16**） | Apache-2.0 | **CPython 3.12 运行时**（`_ssl.pyd` 的依赖） | 是 | TLS（随 Python 一起打包） |
+| `libffi-8.dll` | MIT | **CPython 3.12 运行时** | 是 | FFI（随 Python 一起打包） |
+| `python3.dll`、`python312.dll`（3.12.10） | PSF License | CPython | 是 | Python 运行时 |
+| `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`（14.42） | Microsoft Visual C++ 运行时（可再分发） | PyInstaller 收集 | 是 | C 运行时 |
+| `_pillow_heif.cp312-win_amd64.pyd` 等各轮子扩展模块 | 随各轮子（pillow-heif 为 BSD-3-Clause） | 各 Python 轮子 | 是 | — |
+| `_internal/PySide6/`（73.8 MB，135 个文件） | LGPL-3.0 | PySide6-Essentials 6.12.1 | 是 | Qt 界面运行时 |
+
+> 上表中 pillow-heif 那几行**不是我们主动捆绑的**，而是 `pillow-heif` 二进制轮子的**传递依赖**
+> （HEIC/HEIF 解码所需）。轮子自己的 `LICENSES_bundled.txt` 明确写道：
+> “License for pillow-heif binary wheels: **GPLv2**, due to base library licenses.” ——
+> 原因是它依赖的 **x265 是 GPLv2**。
+>
+> ⚠️ 因此 **libx265 与 gifsicle 同属需要关注的 GPL 分发义务**：
+> 随包分发包含它们的产物，需要提供对应源码与完整许可证文本。
+> 商业分发前请做合规评估。
+
+### 校验值清单
+
+外部引擎二进制的 sha256 校验值记录在**源码仓库内**的 `vendor/SHA256SUMS`；
+**分发目录 `dist/LosslessCompressor/` 不包含该清单**（分发包只含 exe 与 `_internal/`）。
 
 ## 项目结构
 

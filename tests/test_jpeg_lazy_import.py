@@ -41,6 +41,9 @@ def test_jpeg_optimize_still_works_without_mozjpeg(monkeypatch):
     out = optimize_jpeg(data, level=4)
 
     assert out, "mozjpeg 缺席时 JPEG 优化没有产出任何结果"
-    assert len(out) <= len(data)
+    # 必须**确实变小**：jpeg.py 在「候选不比原文件小」时会原样返回原文件，
+    # 只断言 out 非空无法证明 jpegtran 真的产出了压缩结果。
+    assert out != data, "mozjpeg 缺席时 JPEG 优化没有产出压缩收益（输出与原图一致）"
+    assert len(out) < len(data), f"输出没有变小：{len(out)} >= {len(data)}"
     check = verify_lossless(data, out, fmt="jpeg")
     assert check.identical, check.reason

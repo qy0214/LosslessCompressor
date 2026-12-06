@@ -14,7 +14,17 @@ VENDOR_ENGINES = ROOT / "vendor" / "engines"
 # 整体落到 bundle 的 vendor/engines 下，与 core.paths.vendor_dir() 在
 # 冻结运行时返回的 _MEIPASS/vendor/engines 对齐。
 # jpeg62.dll 必须与 jpegtran.exe 同目录，Windows 才能在 exe 目录里加载到它。
-datas = [(str(VENDOR_ENGINES), "vendor/engines")] if VENDOR_ENGINES.is_dir() else []
+if not VENDOR_ENGINES.is_dir():
+    # 缺目录时必须直接失败：否则会「静默产出一个没有引擎的包」，
+    # 构建不报错、打包产物却压不了任何 JPEG/GIF，属于最难发现的坏包。
+    raise SystemExit(
+        "构建失败：找不到外部引擎目录 vendor/engines。\n"
+        "外部引擎二进制（jpegtran + jpeg62.dll、oxipng、gifsicle、cwebp）必须随包分发，\n"
+        "缺失时打出来的包无法压缩任何 JPEG/GIF，属于静默产出坏包，因此这里直接中止构建。\n"
+        "请先运行 scripts/fetch_vendor.py 或 scripts/collect_vendor.py 补齐后再构建。"
+    )
+
+datas = [(str(VENDOR_ENGINES), "vendor/engines")]
 
 a = Analysis(
     [str(ROOT / "main.py")],

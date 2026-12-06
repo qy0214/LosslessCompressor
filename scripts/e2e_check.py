@@ -3,8 +3,9 @@ r"""端到端自检：混合目录批量处理，断言非图片未被触碰、�
 
 检查项：
 1. 真图片（PNG）确实被压缩，状态 ok，且解码后像素逐字节一致。
-2. 非图片（伪装 PNG 的文本 / .txt / .zip）处理前后 hash 与 mtime 都不变，
-   且 process_file 对它们返回 skipped_not_image。
+2. 非图片（伪装 PNG 的文本 / .txt / .zip）：**先让流水线真的处理一遍**，
+   再断言处理前后的 hash 与 mtime 完全不变，且状态是 skipped_not_image。
+   （顺序很关键：必须先处理、后比对，否则比对发生在「还没被碰」之前，断言恒真。）
 3. 扩展名是 .png 但内容是 JPEG 魔数的文件，按魔数判定为 jpeg 处理，
    既不当作 png，也不被跳过。
 4. 反向：扩展名是 .jpg 但内容是 PNG 魔数的文件，按魔数判定为 png。
@@ -67,6 +68,8 @@ def main() -> int:
         archive.write_bytes(b"PK\x03\x04" + b"\x00" * 300)
 
         untouched = (fake, text, archive)
+
+        # 基线必须在**处理之前**采集：处理后要拿它来比对
         before = {p.name: (digest(p), p.stat().st_mtime) for p in untouched}
 
         # 1) 真图片被压缩
@@ -80,21 +83,27 @@ def main() -> int:
             if pixels(img.read_bytes()) != pixels(img_bytes):
                 failures.append("PNG 压缩后像素与原图不一致（不是像素级无损）")
 
-        # 2) 非图片的 hash 与 mtime 都不变
+        # 2) 非图片必须真的走一遍流水线（而不是「假装没被处理过」）
+        skipped = {}
+        for path in untouched:
+            res = process_file(path, OutputMode.OVERWRITE)
+            skipped[path.name] = res.status
+
+        # 3) 处理**之后**再比对 hash 与 mtime：
+        #    顺序反过来（先比对后处理）会让这条断言恒真，发现不了处理过程中的改写。
         for name, (want_hash, want_mtime) in before.items():
             path = tmp / name
             if digest(path) != want_hash:
-                failures.append(f"{name} 内容被改动")
+                failures.append(f"{name} 处理后内容被改动")
             if path.stat().st_mtime != want_mtime:
-                failures.append(f"{name} 修改时间被改动")
+                failures.append(f"{name} 处理后修改时间被改动")
 
-        # 3) 非图片被明确跳过
-        for path in untouched:
-            res = process_file(path, OutputMode.OVERWRITE)
-            if res.status != status.SKIPPED_NOT_IMAGE:
-                failures.append(f"{path.name} 应被跳过，实际 {res.status}")
+        # 4) 非图片必须被明确标记为跳过
+        for name, got in skipped.items():
+            if got != status.SKIPPED_NOT_IMAGE:
+                failures.append(f"{name} 应被跳过，实际 {got}")
 
-        # 4) 扩展名 .png 但内容是 JPEG 魔数 -> 按魔数当作 jpeg 处理
+        # 5) 扩展名 .png 但内容是 JPEG 魔数 -> 按魔数当作 jpeg 处理
         mislabeled = tmp / "mislabeled.png"
         mislabeled.write_bytes(encode(make_image("RGB", (256, 256)), "JPEG", quality=95))
         res = process_file(mislabeled, OutputMode.OVERWRITE, write=False)
@@ -105,7 +114,7 @@ def main() -> int:
         elif res.status != status.OK:
             failures.append(f"JPEG 魔数的 .png 文件处理失败: {res.status} {res.message}")
 
-        # 5) 反向：扩展名 .jpg 但内容是 PNG 魔数 -> 判定为 png
+        # 6) 反向：扩展名 .jpg 但内容是 PNG 魔数 -> 判定为 png
         mislabeled2 = tmp / "mislabeled.jpg"
         mislabeled2.write_bytes(img_bytes)
         res2 = process_file(mislabeled2, OutputMode.OVERWRITE, write=False)
@@ -116,7 +125,7 @@ def main() -> int:
         elif res2.status != status.OK:
             failures.append(f"PNG 魔数的 .jpg 文件处理失败: {res2.status} {res2.message}")
 
-        # 6) mozjpeg 是可选依赖：它缺席时 JPEG 优化仍必须能靠 jpegtran 主路径成功
+        # 7) mozjpeg 是可选依赖：它缺席时 JPEG 优化仍必须能靠 jpegtran 主路径成功
         missing = sys.modules.get("mozjpeg_lossless_optimization", False)
         sys.modules["mozjpeg_lossless_optimization"] = None
         try:
