@@ -3,15 +3,23 @@ r"""从本机已安装的工具链复制引擎二进制到 vendor/engines/ 并�
 本脚本不联网：直接复用本机已有的 npm 工具链与 libjpeg-turbo，
 避免 GitHub Release 直连超时。复制后刷新 vendor/SHA256SUMS。
 
+vendor/SHA256SUMS 的条目是**相对 vendor/ 目录**的路径（如 engines/cwebp.exe），
+因此可以直接在 vendor/ 目录下执行 sha256sum -c SHA256SUMS 校验。
+
 用法:
     .\.venv\Scripts\python.exe scripts\collect_vendor.py            # 复制并登记
     .\.venv\Scripts\python.exe scripts\collect_vendor.py --verify   # 只校验不复制
+
+换机器时用环境变量 LOSSLESS_COMPRESSOR_VENDOR_SOURCE 覆盖源目录，例如:
+    $env:LOSSLESS_COMPRESSOR_VENDOR_SOURCE = "D:\tools\16k"
+    .\.venv\Scripts\python.exe scripts\collect_vendor.py
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -20,9 +28,16 @@ VENDOR = ROOT / "vendor"
 ENGINES = VENDOR / "engines"
 SUMS_FILE = VENDOR / "SHA256SUMS"
 
+# 清单条目统一使用相对 vendor/ 的路径（engines/xxx），便于 sha256sum -c 直接使用
+ENGINE_PREFIX = "engines/"
+
 # 本机已有的工具链（ImageAssistant 附带的 16k.club 目录）
-SOURCE_ROOT = Path(
+DEFAULT_SOURCE_ROOT = Path(
     r"D:\Edge浏览器下载\图片助手(ImageAssistant)_批量图片下载器\16k.club\16k"
+)
+# 换机器时可用环境变量覆盖
+SOURCE_ROOT = Path(
+    os.environ.get("LOSSLESS_COMPRESSOR_VENDOR_SOURCE") or DEFAULT_SOURCE_ROOT
 )
 
 # 引擎名 -> 本机源文件
@@ -40,6 +55,13 @@ RUNTIME_DLLS: dict[str, Path] = {
 }
 
 
+
+def rel(path: Path) -> str:
+    """尽量显示相对项目根的路径；不在项目内时退回绝对路径。"""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
 def sha256(path: Path) -> str:
     """计算文件的 SHA-256。"""
     digest = hashlib.sha256()
@@ -50,7 +72,7 @@ def sha256(path: Path) -> str:
 
 
 def read_sums() -> dict[str, str]:
-    """读取 SHA256SUMS，返回 文件名 -> 期望哈希。"""
+    """读取 SHA256SUMS，返回 相对路径 -> 期望哈希。"""
     entries: dict[str, str] = {}
     if not SUMS_FILE.is_file():
         return entries
@@ -60,22 +82,27 @@ def read_sums() -> dict[str, str]:
             continue
         parts = line.split()
         if len(parts) == 2:
-            entries[parts[1]] = parts[0].lower()
+            key = parts[1].replace("\\", "/")
+            # 兼容旧清单里的裸文件名，统一成相对 vendor/ 的路径
+            if "/" not in key:
+                key = ENGINE_PREFIX + key
+            entries[key] = parts[0].lower()
     return entries
 
 
 def write_sums(entries: dict[str, str]) -> None:
-    """写入 SHA256SUMS（sha256sum -c 风格：<hash>  <name>）。"""
-    body = "".join(f"{entries[name]}  {name}\n" for name in sorted(entries))
+    """写入 SHA256SUMS（sha256sum -c 风格：<hash>  <相对 vendor/ 的路径>）。"""
+    body = "".join(f"{entries[key]}  {key}\n" for key in sorted(entries))
     SUMS_FILE.write_text(body, encoding="utf-8", newline="\n")
 
 
 def collect() -> int:
-    """复制引擎二进制与运行时 DLL，并刷新 SHA256SUMS。"""
+    """复制引擎二进制与运行时 DLL；全部成功后才刷新 SHA256SUMS。"""
     ENGINES.mkdir(parents=True, exist_ok=True)
     entries = read_sums()
     missing: list[str] = []
 
+    print(f"源目录: {SOURCE_ROOT}")
     for name, source in {**SOURCES, **RUNTIME_DLLS}.items():
         if not source.is_file():
             print(f"缺少来源文件: {name}  {source}")
@@ -84,27 +111,28 @@ def collect() -> int:
         target = ENGINES / name
         shutil.copy2(source, target)
         digest = sha256(target)
-        entries[name] = digest
+        entries[ENGINE_PREFIX + name] = digest
         print(
-            f"已复制 {name} -> {target.relative_to(ROOT)}  "
+            f"已复制 {name} -> {rel(target)}  "
             f"{target.stat().st_size} 字节  SHA256={digest}"
         )
 
+    if missing:
+        print(f"未找到 {len(missing)} 个来源: {', '.join(missing)}")
+        print(f"未更新 {rel(SUMS_FILE)}（保留原清单）")
+        return 1
+
     # 保留由 fetch_vendor.py 安装的其他引擎（如 avifenc.exe 及其 DLL）的登记项
     for extra in sorted(list(ENGINES.glob("*.exe")) + list(ENGINES.glob("*.dll"))):
-        if extra.is_file() and extra.name not in entries:
-            entries[extra.name] = sha256(extra)
+        key = ENGINE_PREFIX + extra.name
+        if extra.is_file() and key not in entries:
+            entries[key] = sha256(extra)
             print(
-                f"已登记 {extra.name} -> {extra.relative_to(ROOT)}  "
-                f"SHA256={entries[extra.name]}"
+                f"已登记 {extra.name} -> {rel(extra)}  SHA256={entries[key]}"
             )
 
     write_sums(entries)
-    print(f"已写入 {SUMS_FILE.relative_to(ROOT)}（{len(entries)} 项）")
-
-    if missing:
-        print(f"未找到 {len(missing)} 个来源: {', '.join(missing)}")
-        return 1
+    print(f"已写入 {rel(SUMS_FILE)}（{len(entries)} 项）")
     print("全部完成")
     return 0
 
@@ -113,21 +141,21 @@ def verify() -> int:
     """按 SHA256SUMS 校验 vendor/engines 下的二进制与 DLL。"""
     entries = read_sums()
     if not entries:
-        print(f"错误: {SUMS_FILE.relative_to(ROOT)} 不存在或为空")
+        print(f"错误: {rel(SUMS_FILE)} 不存在或为空")
         return 1
     failed = 0
-    for name, want in sorted(entries.items()):
-        target = ENGINES / name
+    for key, want in sorted(entries.items()):
+        target = VENDOR / key
         if not target.is_file():
-            print(f"缺失: {name}")
+            print(f"缺失: {key}")
             failed += 1
             continue
         actual = sha256(target)
         if actual != want:
-            print(f"不匹配: {name}\n  期望 {want}\n  实际 {actual}")
+            print(f"不匹配: {key}\n  期望 {want}\n  实际 {actual}")
             failed += 1
         else:
-            print(f"校验通过: {name}  {actual}")
+            print(f"校验通过: {key}  {actual}")
     if failed:
         print(f"{failed} 项校验失败")
         return 1
