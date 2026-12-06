@@ -6,6 +6,8 @@ from PIL import Image
 from lossless_compressor.core.convert import (
     CONVERT_TARGETS,
     LOSSY_TARGETS,
+    _isobmff_bit_depth,
+    _jp2_bit_depth,
     available_targets,
     convert_bytes,
 )
@@ -153,6 +155,26 @@ def _make_8bit_jp2() -> bytes:
     buf = io.BytesIO()
     make_image("RGB", (8, 8)).save(buf, "JPEG2000")
     return buf.getvalue()
+
+
+def _box(kind: bytes, payload: bytes) -> bytes:
+    """构造一个 ISOBMFF 盒子。"""
+    import struct
+
+    return struct.pack(">I", 8 + len(payload)) + kind + payload
+
+
+def _av1c_container(byte1: int, byte2: int) -> bytes:
+    """最小 ISOBMFF 容器，内含一个 av1C 盒（byte1=版本或 seq_level_idx_0，byte2=标志位）。"""
+    av1c = _box(b"av1C", bytes([0x81, byte1, byte2]) + b"\x00" * 3)
+    return _box(b"ftyp", b"avif" + b"\x00" * 8) + av1c
+
+
+def _pixi_container(bits: tuple[int, ...], byte1: int = 8, byte2: int = 0x00) -> bytes:
+    """同时带 pixi 与 av1C 的容器。"""
+    pixi = _box(b"pixi", b"\x00\x00\x00\x00" + bytes([len(bits)]) + bytes(bits))
+    av1c = _box(b"av1C", bytes([0x81, byte1, byte2]) + b"\x00" * 3)
+    return _box(b"ftyp", b"avif" + b"\x00" * 8) + av1c + pixi
 
 
 def test_convert_targets_and_lossy_markers():
@@ -428,3 +450,43 @@ def test_pipeline_rejects_16bit_tiff_without_producing_file(tmp_path):
     assert "位深" in result.message or "精度" in result.message
     assert not (dst / "a.webp").exists()
     assert src.read_bytes() == before
+
+
+def test_av1c_10bit_is_parsed_as_10():
+    """av1C：byte2 的 bit6 = high_bitdepth -> 10 位。"""
+    assert _isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
+
+
+def test_av1c_12bit_is_parsed_as_12():
+    """av1C：byte2 的 bit5 = twelve_bit -> 12 位。"""
+    assert _isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
+    assert _isobmff_bit_depth(_av1c_container(8, 0x20)) == 12
+
+
+@pytest.mark.parametrize("level_byte", [8, 13, 15])
+def test_av1c_8bit_never_uses_seq_level_idx_as_depth(level_byte):
+    """seq_level_idx_0 变化时，8 位 av1C 必须始终解析成 8 位。"""
+    assert _isobmff_bit_depth(_av1c_container(level_byte, 0x00)) == 8
+
+
+def test_av1c_spec_layout_is_parsed():
+    """真实 av1C：byte1 恒为 version=0x01，标志位在 byte2 的 bit3/bit2。"""
+    assert _isobmff_bit_depth(_av1c_container(0x01, 0x09)) == 10
+    assert _isobmff_bit_depth(_av1c_container(0x01, 0x0D)) == 12
+    assert _isobmff_bit_depth(_av1c_container(0x01, 0x01)) == 8
+
+
+def test_pixi_and_av1c_inconsistency_takes_the_larger_depth():
+    """pixi 说 8 位、av1C 说 10 位时取 10（宁可拒绝也不放过精度损失）。"""
+    assert _isobmff_bit_depth(_pixi_container((8, 8, 8), byte1=8, byte2=0x40)) == 10
+
+
+def test_jp2_bpcc_bit_depth_uses_minus_one_conversion():
+    """bpcc 盒存的是「位深 - 1」，必须 +1 还原（16 位 -> 16，不是 15）。"""
+    import struct
+
+    ihdr = _box(b"ihdr", struct.pack(">IIHBBBB", 2, 1, 3, 255, 7, 0, 0))
+    bpcc = _box(b"bpcc", bytes([15, 15, 15]))
+    jp2h = _box(b"jp2h", ihdr + bpcc)
+    data = _box(b"jP  ", b"\x0d\x0a\x87\x0a") + _box(b"ftyp", b"jp2 " + b"\x00" * 4) + jp2h
+    assert _jp2_bit_depth(data) == 16

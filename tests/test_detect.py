@@ -52,3 +52,30 @@ def test_empty_file_is_not_an_image(tmp_path: Path):
     path = tmp_path / "empty.png"
     path.write_bytes(b"")
     assert detect_format(path) is None
+
+def test_detects_ico_by_magic(tmp_path: Path):
+    """ICONDIR 魔数是 00 00 01 00（旧实现写成 00 00 00 00，匹配不到任何真实 ICO）。"""
+    path = tmp_path / "icon.ico"
+    path.write_bytes(b"\x00\x00\x01\x00\x01\x00" + b"\x00" * 32)
+    assert detect_format(path) == "ico"
+
+
+def test_detects_cur_by_magic(tmp_path: Path):
+    """CUR（光标）魔数是 00 00 02 00，同样按图标容器处理。"""
+    path = tmp_path / "cursor.cur"
+    path.write_bytes(b"\x00\x00\x02\x00\x01\x00" + b"\x00" * 32)
+    assert detect_format(path) == "ico"
+
+
+def test_detects_jp2_container_by_magic(tmp_path: Path):
+    """JP2 容器签名盒是 00 00 00 0C 'jP  '（旧实现拿 4 字节比 8 字节，永远不匹配）。"""
+    path = tmp_path / "photo.jp2"
+    path.write_bytes(b"\x00\x00\x00\x0cjP  \x0d\x0a\x87\x0a" + b"\x00" * 32)
+    assert detect_format(path) == "jp2"
+
+
+def test_rejects_random_binary(tmp_path: Path):
+    """随机二进制不能被误判成任何格式。"""
+    path = tmp_path / "blob.bin"
+    path.write_bytes(bytes(range(256)) * 4)
+    assert detect_format(path) is None

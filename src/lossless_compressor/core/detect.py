@@ -56,13 +56,14 @@ def detect_format(path: Path | str) -> str | None:
         return "tiff"
     if head[:4] == b"RIFF":
         return "webp" if head[8:12] == b"WEBP" else None
-    if head[:4] == b"\x00\x00\x00\x0cjP  ":
+    if head[:4] == b"\x00\x00\x00\x0c" and head[4:8] == b"jP  ":
         return "jp2"
     if head[:2] == b"\xff\x4f":
         return "jp2"
     if head[:4] == b"8BPS":
         return "psd"
-    if head[:4] == b"\x00\x00\x00\x00":
+    # ICONDIR（ICO）是 00 00 01 00；CUR（光标）是 00 00 02 00
+    if head[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"):
         return "ico"
 
     # ftyp 容器：长度字段可变，必须检查 offset 4 处为 ftyp 再读品牌

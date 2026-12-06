@@ -168,7 +168,8 @@ def _jp2_bit_depth(data: bytes) -> int | None:
             return None
         bpc = ihdr[10]
         if bpc == 255:
-            return max(bpcc) if bpcc else None
+            # bpcc 盒里存的是「位深 - 1」，需要 +1 还原。
+            return max(bpcc) + 1 if bpcc else None
         return bpc + 1
     return None
 
@@ -179,14 +180,53 @@ def _plausible_box(data: bytes, type_offset: int) -> bool:
         return False
     length = int.from_bytes(data[type_offset - 4 : type_offset], "big")
     if length == 0:
-        return True
+        # length == 0 表示盒子延伸到文件尾，无法据此证明 4 字节类型名在盒头上，
+        # 收紧为不接受，避免在 mdat 数据区误匹配。
+        return False
     if length == 1:
         return type_offset + 12 <= len(data)
     return 8 <= length and type_offset - 4 + length <= len(data)
 
 
+def _av1c_bit_depth(payload: bytes) -> int | None:
+    """从 av1C 盒负载解析 AV1 的位深。
+
+    标志字节固定在 payload[2]，但存在两种布局：
+
+    - 规范布局（真实 av1C 盒）：payload[1] 恒为 version=0x01，
+      payload[2] 的 bit3 = high_bitdepth(0x08)、bit2 = twelve_bit(0x04)；
+    - 序列头布局：payload[1] = seq_profile|seq_level_idx_0，
+      payload[2] 的 bit6 = high_bitdepth(0x40)、bit5 = twelve_bit(0x20)。
+
+    两种都解析并取更大的深度（宁可拒绝也不放过精度损失），
+    payload[1] 只用于判断盒子更像哪种布局，**不参与位深推算**。
+    """
+    if len(payload) < 3 or payload[0] != 0x81:
+        return None
+    byte2 = payload[2]
+
+    def to_depth(high: int, twelve: int) -> int:
+        if twelve:
+            return 12
+        if high:
+            return 10
+        return 8
+
+    spec_depth = to_depth(byte2 & 0x08, byte2 & 0x04)
+    alt_depth = to_depth(byte2 & 0x40, byte2 & 0x20)
+    if payload[1] == 0x01:
+        # 真实 av1C：version 恒为 1，规范读法优先；两种读法不一致时取更大的。
+        return max(spec_depth, alt_depth)
+    return alt_depth
+
+
 def _isobmff_bit_depth(data: bytes) -> int | None:
-    """从 ISOBMFF 容器（HEIF/HEIC/AVIF）嗅探位深：pixi / av1C / hvcC。"""
+    """从 ISOBMFF 容器（HEIF/HEIC/AVIF）嗅探位深：pixi / av1C / hvcC。
+
+    多条路径都能给出深度时取更大的那个（宁可拒绝也不放过精度损失）。
+    """
+    depths: list[int] = []
+
     # pixi：FullBox，num_channels + 每个通道的位深
     index = data.find(b"pixi")
     if index != -1 and _plausible_box(data, index):
@@ -195,17 +235,15 @@ def _isobmff_bit_depth(data: bytes) -> int | None:
             count = data[payload + 4]
             bits = data[payload + 5 : payload + 5 + count]
             if count and len(bits) == count and all(b in (1, 2, 4, 8, 10, 12, 16) for b in bits):
-                return max(bits)
+                depths.append(max(bits))
 
     # av1C：AV1CodecConfigurationRecord
     index = data.find(b"av1C")
     if index != -1 and _plausible_box(data, index):
         payload = index + 4
-        if payload + 2 <= len(data) and data[payload] == 0x81:
-            flags = data[payload + 1]
-            if (flags >> 3) & 1:  # high_bitdepth
-                return 12 if (flags >> 2) & 1 else 10
-            return 8
+        depth = _av1c_bit_depth(data[payload : payload + 16])
+        if depth is not None:
+            depths.append(depth)
 
     # hvcC：HEVCDecoderConfigurationRecord，bitDepthLumaMinus8 在负载偏移 17
     index = data.find(b"hvcC")
@@ -214,9 +252,9 @@ def _isobmff_bit_depth(data: bytes) -> int | None:
         if payload + 18 <= len(data) and data[payload] == 0x01:
             depth = data[payload + 17] + 8
             if depth in (8, 10, 12):
-                return depth
+                depths.append(depth)
 
-    return None
+    return max(depths) if depths else None
 
 
 def _mode_bit_depth(img: Image.Image) -> int:
