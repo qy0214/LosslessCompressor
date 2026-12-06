@@ -8,6 +8,7 @@ from ..engines import get_engine
 from .convert import CONVERT_TARGETS, LOSSY_TARGETS, convert_bytes
 from .detect import detect_format
 from .errors import LosslessCompressorError
+from .ledger import sha256_bytes
 from .output import OutputMode, apply_output
 from .verify import frame_count, verify_lossless
 
@@ -17,6 +18,7 @@ class status:
 
     OK = "ok"
     SKIPPED_NOT_IMAGE = "skipped_not_image"
+    SKIPPED_DONE = "skipped_done"
     FAILED = "failed"
     UNSUPPORTED = "unsupported"
 
@@ -30,6 +32,9 @@ class FileResult:
     saved: int
     status: str
     message: str
+    # 可选内容哈希（want_hashes=True 时由流水线填充，供已处理账本使用）
+    input_sha256: str | None = None
+    output_sha256: str | None = None
 
 
 def _convert_file(
@@ -44,6 +49,8 @@ def _convert_file(
     target_fmt: str,
     root=None,
     quality: int = 90,
+    want_hashes: bool = False,
+    input_sha256: str | None = None,
 ) -> FileResult:
     """格式转换路径：解码 -> 目标编码 -> 落盘。"""
     target = (target_fmt or "").strip().lower()
@@ -102,8 +109,10 @@ def _convert_file(
             message += "；注意：动画只保留了第一帧"
     else:
         message = f"已转换为 {target}（像素级无损）"
+    out_sha = sha256_bytes(produced) if want_hashes else None
     return FileResult(
-        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, message
+        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, message,
+        input_sha256=input_sha256, output_sha256=out_sha,
     )
 
 
@@ -118,6 +127,7 @@ def process_file(
     root=None,
     quality: int = 90,
     fmt: str | None = None,
+    want_hashes: bool = False,
 ) -> FileResult:
     """处理单个文件。任何失败都不得损坏原文件。
 
@@ -128,6 +138,9 @@ def process_file(
 
     fmt 非空时直接复用调用方已探测到的格式，不再重复读文件头；
     调用方必须保证它就是该文件当前的真实格式（导入时的探测结果）。
+
+    want_hashes=True 时为 OK 结果计算输入/输出内容的 SHA-256（供已处理账本
+    记账）；哈希只在需要时计算，默认关闭避免纯开销。
     """
     path = Path(path)
     fmt = fmt or detect_format(path)
@@ -137,11 +150,12 @@ def process_file(
 
     original = path.read_bytes()
     original_size = len(original)
+    input_sha256 = sha256_bytes(original) if want_hashes else None
 
     if target_fmt:
         return _convert_file(
             path, fmt, original, original_size, mode, dst_dir, backup_dir, write,
-            target_fmt, root, quality,
+            target_fmt, root, quality, want_hashes, input_sha256,
         )
 
     engine = get_engine(fmt)
@@ -167,9 +181,16 @@ def process_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, f"未通过像素校验: {check.reason}")
 
     if len(produced) >= original_size:
-        return FileResult(path, fmt, original_size, original_size, 0, status.OK, "无压缩空间")
+        # 没有压缩空间：产物就是原图，输入/输出哈希相同，账本照样可以记账
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.OK, "无压缩空间",
+            input_sha256=input_sha256, output_sha256=input_sha256,
+        )
 
     if write:
         apply_output(path, produced, dst_dir, mode, backup_dir, root=root)
 
-    return FileResult(path, fmt, original_size, len(produced), original_size - len(produced), status.OK, "")
+    return FileResult(
+        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, "",
+        input_sha256=input_sha256, output_sha256=sha256_bytes(produced) if want_hashes else None,
+    )

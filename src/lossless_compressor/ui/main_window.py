@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -189,6 +190,16 @@ class MainWindow(QMainWindow):
         self.quality_spin.setVisible(False)
         row.addWidget(self.quality_label)
         row.addWidget(self.quality_spin)
+
+        self.skip_done_check = QCheckBox("跳过已处理（断点续跑）")
+        self.skip_done_check.setChecked(True)
+        self.skip_done_check.setToolTip(
+            "按「内容指纹 + 压缩配置」记录已成功处理的文件，重复批量时自动跳过，"
+            "中断后可续跑；文件被修改或换用其它压缩配置时仍会正常处理。\n"
+            "账本文件：%LOCALAPPDATA%\\LosslessCompressor\\processed_ledger.jsonl，"
+            "删除该文件即可重置。"
+        )
+        row.addWidget(self.skip_done_check)
 
         row.addStretch(1)
         self._on_mode_changed(self.mode_combo.currentIndex())
@@ -396,7 +407,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.progress_label.setText(f"已处理 0 / {len(items)}")
         self.worker.start(
-            items, mode, dst_dir=dst_dir, target_fmt=target, quality=quality
+            items, mode, dst_dir=dst_dir, target_fmt=target, quality=quality,
+            use_ledger=self.skip_done_check.isChecked(),
         )
 
     def cancel(self) -> None:

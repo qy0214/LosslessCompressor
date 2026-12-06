@@ -18,6 +18,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ..core.detect import detect_format
+from ..core.ledger import ProcessedLedger, config_fp, should_skip, sha256_file
 from ..core.output import OutputMode
 from ..core.pipeline import FileResult, process_file, status
 
@@ -93,6 +94,9 @@ class _Task(QRunnable):
         root=None,
         fmt: str = "",
         quality: int = 90,
+        use_ledger: bool = False,
+        ledger: ProcessedLedger | None = None,
+        cfg: str = "",
     ) -> None:
         super().__init__()
         self.index = index
@@ -109,6 +113,9 @@ class _Task(QRunnable):
         self._lock = lock
         self._large_lock = large_lock
         self._batch = batch
+        self._use_ledger = use_ledger
+        self._ledger = ledger
+        self._cfg = cfg
 
     def run(self) -> None:
         # 顶层兜底：任何异常都不能逃出 run()，
@@ -129,6 +136,13 @@ class _Task(QRunnable):
         # 只有「同格式 PNG 优化」会调用 oxipng；转换为 PNG 走 Pillow，不需要限流。
         # 行里已有格式时直接复用，避免重复读文件头。
         fmt = self.fmt or detect_format(self.path) or ""
+
+        # 已处理账本：内容哈希 + 配置指纹都命中，且产物验证通过，则直接跳过。
+        # 跳过发生在 PNG 限流与大文件限流之前：跳过的任务不占并发名额。
+        if self._use_ledger and self._ledger is not None and fmt:
+            if self._try_skip_ledger(fmt):
+                return self._skipped_result(fmt)
+
         needs_png_lock = fmt == "png" and self.target_fmt is None
         acquired = self._lock.acquire() if needs_png_lock else False
 
@@ -142,24 +156,74 @@ class _Task(QRunnable):
             if self._batch.is_canceled():
                 return None
             try:
-                return process_file(
-                    self.path,
-                    self.mode,
-                    dst_dir=self.dst_dir,
-                    backup_dir=self.backup_dir,
-                    level=self.level,
-                    target_fmt=self.target_fmt,
-                    root=self.root,
-                    quality=self.quality,
-                    fmt=fmt,
-                )
+                kwargs = {
+                    "dst_dir": self.dst_dir,
+                    "backup_dir": self.backup_dir,
+                    "level": self.level,
+                    "target_fmt": self.target_fmt,
+                    "root": self.root,
+                    "quality": self.quality,
+                    "fmt": fmt,
+                }
+                if self._use_ledger:
+                    # 只有启用账本时才要求哈希，关闭账本时对 process_file 零侵入
+                    kwargs["want_hashes"] = True
+                result = process_file(self.path, self.mode, **kwargs)
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
+            if (
+                self._use_ledger
+                and self._ledger is not None
+                and result.status == status.OK
+                and result.input_sha256
+                and result.output_sha256
+            ):
+                self._ledger.record(
+                    self._cfg,
+                    result.input_sha256,
+                    result.output_sha256,
+                    self.path,
+                    result.saved,
+                )
+            return result
         finally:
             if large_acquired and self._large_lock is not None:
                 self._large_lock.release()
             if acquired:
                 self._lock.release()
+
+    def _skipped_result(self, fmt: str) -> FileResult:
+        """账本命中的跳过结果：行状态可见、计入进度，但不做任何处理。"""
+        size = self._size()
+        return FileResult(
+            path=self.path,
+            fmt=fmt,
+            original_size=size,
+            new_size=size,
+            saved=0,
+            status=status.SKIPPED_DONE,
+            message="已跳过（账本命中：该配置下已处理且结果未变）",
+        )
+
+    def _try_skip_ledger(self, fmt: str) -> bool:
+        """账本命中则返回 True（调用方直接返回跳过结果）。任何读取异常都按未命中处理。"""
+        try:
+            self._ledger.load()
+            content_sha = sha256_file(self.path)
+            if should_skip(
+                self._ledger,
+                self._cfg,
+                content_sha,
+                self.path,
+                self.mode,
+                dst_dir=self.dst_dir,
+                root=self.root,
+                target_fmt=self.target_fmt,
+            ):
+                return True
+        except OSError:
+            return False
+        return False
 
     def _failed_result(self, exc: BaseException) -> FileResult:
         size = self._size()
@@ -210,6 +274,7 @@ class CompressWorker(QObject):
         self._large_lock = threading.Semaphore(large_file_semaphore())
         self._batch_seq = 0
         self._current: _Batch | None = None
+        self._ledger = ProcessedLedger()
 
     # -- 对外接口 ---------------------------------------------------------
     def cancel(self) -> None:
@@ -232,6 +297,7 @@ class CompressWorker(QObject):
         level: int = 2,
         target_fmt: str | None = None,
         quality: int = 90,
+        use_ledger: bool = False,
     ) -> None:
         """提交一批任务。
 
@@ -240,10 +306,18 @@ class CompressWorker(QObject):
             (行号, 路径, 根目录)          —— root 用于保留输出时的相对目录结构
             (行号, 路径, 根目录, 格式)    —— 复用导入时已探测的格式，避免重复读文件
 
+        use_ledger=True 时启用已处理账本：内容哈希与配置指纹命中的文件直接跳过，
+        失败/取消/新文件照常处理，因此天然支持断点续跑。
+
         新批次会取代旧批次：旧批次 drain 时静默结算，
         不会污染新批次的 file_done / progress。
         """
         items = list(items)
+        cfg = ""
+        if use_ledger:
+            self._ledger.load()
+            cfg = config_fp(mode, level, target_fmt, quality, dst_dir)
+        self._use_ledger = bool(use_ledger)
         with self._state_lock:
             self._batch_seq += 1
             batch = _Batch(self._batch_seq, len(items))
@@ -273,6 +347,9 @@ class CompressWorker(QObject):
                 root,
                 fmt,
                 quality,
+                use_ledger,
+                self._ledger,
+                cfg,
             )
             self._pool.start(task)
 
@@ -297,6 +374,8 @@ class CompressWorker(QObject):
             self.file_done.emit(index, result)
         self.progress.emit(completed, total)
         if drained:
+            if self._use_ledger:
+                self._ledger.flush()
             self.finished.emit()
 
     def _drain(self, batch: _Batch) -> None:
