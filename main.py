@@ -9,7 +9,8 @@ PyInstaller 以 __main__ 运行脚本时 __package__ 为空，相对导入会直
     set LOSSLESS_COMPRESSOR_SELFTEST=1
     LosslessCompressor.exe
 此时不开窗口，而是：导入全部模块 -> 离屏构造主窗口 -> 用 vendor 里的
-jpegtran/oxipng 真的压缩一张图 -> 校验产物存在且非空且像素一致 ->
+jpegtran/oxipng 真的压缩一张图（有 avifenc 时再做一次 PNG -> AVIF 转换与
+AVIF 再优化）-> 校验产物存在且非空且像素一致 ->
 以**退出码 0** 结束；任何失败都以**非 0 退出码**结束。
 
 判据只认**退出码**：GUI 子系统（console=False）下 sys.stdout / sys.stderr 可能为 None，
@@ -187,7 +188,37 @@ def _selftest() -> int:
             return 1
         _emit(f"[selftest] png output={png_path} size={len(png_produced)} bytes original={len(png_original)} bytes")
 
-        # 4b) mozjpeg 回退路径是否在打包产物里可用（依赖 cffi/_cffi_backend 被打包）
+        # 4b) AVIF 链路：PNG -> AVIF 转换，再对 AVIF 做无损再优化。
+        # 这段覆盖「avifenc 是编码器、不能直接吃 AVIF 字节」的回归点：
+        # 打包产物若退回到直接喂 AVIF，这里会以非 0 退出码失败。
+        avifenc = paths.find_tool("avifenc")
+        _emit(f"[selftest] avifenc = {avifenc}")
+        if avifenc is None:
+            _emit("[selftest] avif = SKIP (avifenc 不可用)")
+        else:
+            from lossless_compressor.core.convert import convert_bytes
+            from lossless_compressor.engines.avif import optimize_avif
+
+            avif_path = tmp / "selftest.avif"
+            try:
+                avif_converted = convert_bytes(png_original, "png", "avif")
+                avif_optimized = optimize_avif(avif_converted)
+            except Exception as exc:
+                _fail(f"AVIF 转换/再优化失败: {type(exc).__name__}: {exc}")
+                return 1
+            if not avif_optimized:
+                _fail("AVIF 产物为空")
+                return 1
+            avif_path.write_bytes(avif_optimized)
+            if _pixels(avif_optimized) != _pixels(png_original):
+                _fail("AVIF 产物像素与原图不一致")
+                return 1
+            _emit(
+                f"[selftest] avif output={avif_path} size={len(avif_optimized)} bytes "
+                f"converted={len(avif_converted)} bytes"
+            )
+
+        # 4c) mozjpeg 回退路径是否在打包产物里可用（依赖 cffi/_cffi_backend 被打包）
         try:
             import mozjpeg_lossless_optimization as mlo
 
