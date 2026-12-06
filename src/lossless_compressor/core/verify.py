@@ -48,8 +48,18 @@ def pixels_of(data: bytes, fmt: str | None = None) -> tuple[bytes, int]:
     return frames[0][0], len(frames)
 
 
-def verify_lossless(original: bytes, produced: bytes, fmt: str | None = None) -> VerifyResult:
-    """比对原始与产出的像素。"""
+def verify_lossless(
+    original: bytes,
+    produced: bytes,
+    fmt: str | None = None,
+    check_duration: bool = True,
+) -> VerifyResult:
+    """比对原始与产出的像素。
+
+    check_duration=True（默认）时同时比对逐帧时长，用于同格式优化路径。
+    跨格式转换时帧时长属于元数据而非像素（静态目标格式承载不了动画时长），
+    可以传 check_duration=False 跳过时长比对，但帧数仍然必须一致。
+    """
     try:
         src = _load_frames(original)
     except Exception as exc:
@@ -83,7 +93,7 @@ def verify_lossless(original: bytes, produced: bytes, fmt: str | None = None) ->
                 f"第 {index} 帧像素不一致",
                 len(dst_cmp),
             )
-        if a[1] != b[1]:
+        if check_duration and a[1] != b[1]:
             return VerifyResult(
                 False,
                 f"第 {index} 帧时长不一致: 原始 {a[1]}ms, 输出 {b[1]}ms",
@@ -93,9 +103,14 @@ def verify_lossless(original: bytes, produced: bytes, fmt: str | None = None) ->
     return VerifyResult(True, "", len(dst_cmp))
 
 
-def assert_lossless(original: bytes, produced: bytes, fmt: str | None = None) -> VerifyResult:
+def assert_lossless(
+    original: bytes,
+    produced: bytes,
+    fmt: str | None = None,
+    check_duration: bool = True,
+) -> VerifyResult:
     """校验失败时抛异常，便于引擎内部快速失败。"""
-    result = verify_lossless(original, produced, fmt)
+    result = verify_lossless(original, produced, fmt, check_duration)
     if not result.identical:
         raise VerificationFailedError(result.reason)
     return result

@@ -73,10 +73,6 @@ def _convert_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, "转换未产出有效数据")
 
     lossy = target in LOSSY_TARGETS
-    if not cross_format and not lossy and len(produced) >= original_size:
-        # 「结果不比原文件小就保留原文件」只适用于同格式。
-        return FileResult(path, fmt, original_size, original_size, 0, status.OK, "无压缩空间")
-
     if write:
         try:
             apply_output(path, produced, dst_dir, effective_mode, backup_dir, target_fmt=target)

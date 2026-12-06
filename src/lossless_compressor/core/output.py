@@ -6,7 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
-from .detect import FORMAT_EXTENSIONS
+from .detect import FORMAT_EXTENSIONS, detect_format
 from .errors import LosslessCompressorError
 
 
@@ -26,6 +26,18 @@ def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None)
     （扩展名只用于输出命名提示，格式判定仍然只认魔数）。
     """
     if mode in (OutputMode.OVERWRITE, OutputMode.OVERWRITE_WITH_BACKUP):
+        if target_fmt:
+            # 覆盖类模式只能在同格式时原地覆盖：跨格式覆盖等于把原图弄没了。
+            src_fmt = detect_format(src)
+            if src_fmt is None:
+                raise LosslessCompressorError(
+                    "无法判定源文件格式，不能在覆盖模式下转换，请使用输出到新目录模式"
+                )
+            if src_fmt != target_fmt:
+                raise LosslessCompressorError(
+                    "跨格式转换不能覆盖原文件，请使用输出到新目录模式"
+                )
+            return Path(src)
         target = Path(src)
     elif dst_dir is None:
         raise LosslessCompressorError("输出目录未指定")
