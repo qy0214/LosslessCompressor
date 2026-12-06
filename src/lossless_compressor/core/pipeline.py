@@ -74,6 +74,18 @@ def _convert_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, "转换未产出有效数据")
 
     lossy = target in LOSSY_TARGETS
+    if not lossy:
+        # 第二道防线：跨格式转换时帧时长属于元数据而不是像素（静态目标格式承载不了
+        # 动画时长），只比像素与帧数；同格式转换仍然严格比对帧时长。
+        check = verify_lossless(
+            original, produced, fmt=target, check_duration=(target == fmt)
+        )
+        if not check.identical:
+            return FileResult(
+                path, fmt, original_size, original_size, 0, status.FAILED,
+                f"未通过像素校验: {check.reason}",
+            )
+
     if write:
         try:
             apply_output(
