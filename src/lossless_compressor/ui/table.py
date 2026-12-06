@@ -46,10 +46,9 @@ class FileTableModel(QAbstractTableModel):
         return len(HEADERS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        # PySide6 6.12 中 Qt.Horizontal 是 flag 枚举，与整数 1 直接比较不相等，
-        # 因此这里同时接受枚举值与裸整数。
-        if role == Qt.DisplayRole and orientation in (Qt.Horizontal, 1):
-            return HEADERS[section]
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            if 0 <= section < len(HEADERS):
+                return HEADERS[section]
         return None
 
     def data(self, index: QModelIndex, role=Qt.DisplayRole):
