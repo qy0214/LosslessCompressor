@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lossless-compressor"
+version = "1.0.0"
+description = "像素级无损图片压缩工具"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6-Essentials==6.12.1",
+    "Pillow==13.0.0",
+    "pyoxipng==9.1.1",
+    "mozjpeg-lossless-optimization==1.3.3",
+    "pillow-heif==1.9.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --cov=lossless_compressor --cov-report=term-missing"

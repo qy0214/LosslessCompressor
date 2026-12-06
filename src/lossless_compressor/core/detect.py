@@ -1,0 +1,77 @@
+"""通过文件魔数判定图片格式。扩展名不参与判定。"""
+from __future__ import annotations
+
+from pathlib import Path
+
+FORMAT_EXTENSIONS = {
+    "png": ".png",
+    "jpeg": ".jpg",
+    "gif": ".gif",
+    "bmp": ".bmp",
+    "tiff": ".tif",
+    "webp": ".webp",
+    "avif": ".avif",
+    "heif": ".heic",
+    "heic": ".heic",
+    "svg": ".svg",
+    "psd": ".psd",
+    "jp2": ".jp2",
+    "ico": ".ico",
+}
+
+IMAGE_FORMATS = frozenset(FORMAT_EXTENSIONS)
+
+# ftyp 容器品牌 -> 格式名
+_FTYP_BRANDS = {
+    b"avif": "avif",
+    b"avis": "avif",
+    b"heic": "heic",
+    b"heix": "heic",
+    b"hevc": "heic",
+    b"mif1": "heif",
+    b"msf1": "heif",
+}
+
+
+def detect_format(path: Path | str) -> str | None:
+    """读取文件头判定格式。非图片或无法判定时返回 None。"""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(256)
+    except OSError:
+        return None
+
+    if len(head) < 12:
+        return None
+
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if head[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head[:2] == b"BM":
+        return "bmp"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "tiff"
+    if head[:4] == b"RIFF":
+        return "webp" if head[8:12] == b"WEBP" else None
+    if head[:4] == b"\x00\x00\x00\x0cjP  ":
+        return "jp2"
+    if head[:2] == b"\xff\x4f":
+        return "jp2"
+    if head[:4] == b"8BPS":
+        return "psd"
+    if head[:4] == b"\x00\x00\x00\x00":
+        return "ico"
+
+    # ftyp 容器：长度字段可变，必须检查 offset 4 处为 ftyp 再读品牌
+    if head[4:8] == b"ftyp":
+        return _FTYP_BRANDS.get(head[8:12], "heif")
+
+    stripped = head.lstrip()
+    if stripped.startswith(b"<?xml") and b"<svg" in head:
+        return "svg"
+    if stripped.startswith(b"<svg"):
+        return "svg"
+    return None

@@ -1,0 +1,81 @@
+import pytest
+
+from tests.fixtures import encode, make_animated_gif, make_image
+
+
+def test_png_optimization_is_lossless():
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.png import optimize_png
+
+    src = encode(make_image("RGBA", (128, 128)), "PNG", compress_level=0)
+    out = optimize_png(src, level=4)
+    assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    assert len(out) < len(src)
+    assert verify_lossless(src, out).identical is True
+
+
+def test_jpeg_optimization_is_lossless():
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.jpeg import optimize_jpeg
+
+    src = encode(make_image("RGB", (256, 256)), "JPEG", quality=85)
+    out = optimize_jpeg(src, level=2)
+    assert verify_lossless(src, out).identical is True
+    assert len(out) < len(src)
+
+
+def test_gif_optimization_is_lossless():
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.gif import optimize_gif
+
+    src = make_animated_gif(frames=3)
+    out = optimize_gif(src, level=2)
+    assert verify_lossless(src, out).identical is True
+    assert verify_lossless(src, out).frame_count == 3
+
+
+def test_webp_optimization_is_lossless():
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.webp import optimize_webp
+
+    src = encode(make_image("RGBA", (128, 128)), "WEBP", lossless=True, exact=True)
+    out = optimize_webp(src, level=2)
+    assert verify_lossless(src, out).identical is True
+
+
+def test_webp_transparent_pixel_rgb_is_preserved():
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.webp import optimize_webp
+
+    img = make_image("RGBA", (64, 64))
+    px = img.load()
+    px[0, 0] = (123, 45, 67, 0)
+    src = encode(img, "WEBP", lossless=True, exact=True)
+    out = optimize_webp(src, level=2)
+    assert verify_lossless(src, out).identical is True
+
+
+@pytest.mark.parametrize("fmt", ["BMP", "TIFF"])
+def test_raster_optimization_is_lossless(fmt: str):
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.raster import optimize_raster
+
+    src = encode(make_image("RGB", (64, 64)), fmt)
+    out = optimize_raster(src, fmt.lower())
+    assert verify_lossless(src, out).identical is True
+
+
+def test_avif_engine_reports_availability():
+    from lossless_compressor.engines.avif import is_avif_lossless_available
+
+    assert isinstance(is_avif_lossless_available(), bool)
+
+
+def test_avif_without_native_lib_raises_unsupported():
+    from lossless_compressor.core.errors import UnsupportedFormatError
+    from lossless_compressor.engines.avif import is_avif_lossless_available, optimize_avif
+
+    if is_avif_lossless_available():
+        pytest.skip("本机已安装 libavif 原生库")
+    with pytest.raises(UnsupportedFormatError):
+        optimize_avif(b"\x00\x00\x00\x20ftypavif", level=2)
