@@ -14,6 +14,7 @@ from lossless_compressor.core.errors import (
     UnsupportedFormatError,
 )
 from lossless_compressor.core.output import OutputMode, plan_output
+from lossless_compressor.core.pipeline import process_file, status
 from lossless_compressor.core.paths import find_tool
 from lossless_compressor.core.verify import verify_lossless
 from tests.fixtures import encode, make_image
@@ -73,6 +74,84 @@ def _single_frame_gif_with_duration() -> bytes:
     """单帧、带时长的 GIF（静态 GIF 也带 duration，极常见）。"""
     buf = io.BytesIO()
     make_image("RGB", (16, 16)).save(buf, "GIF", duration=120)
+    return buf.getvalue()
+
+
+def _make_tiff(
+    bits: tuple[int, ...] = (8, 8, 8),
+    samples: int = 3,
+    width: int = 2,
+    height: int = 1,
+    include_bps: bool = True,
+) -> bytes:
+    """手写 TIFF。bits=(16,16,16) 时 Pillow 会把 16 位 RGB 降成 8 位 RGB。"""
+    import struct
+
+    payload = b"".join(
+        struct.pack(">HHH", 1000 * x, 2000 * x, 3000 * x) for x in range(width)
+    )
+    entries = [
+        (256, 3, 1, width),        # ImageWidth
+        (257, 3, 1, height),       # ImageLength
+        (259, 3, 1, 1),            # Compression = none
+        (262, 3, 1, 2),            # PhotometricInterpretation = RGB
+        (273, 4, 1, 0),            # StripOffsets（稍后回填）
+        (277, 3, 1, samples),      # SamplesPerPixel
+        (278, 3, 1, height),       # RowsPerStrip
+        (279, 4, 1, len(payload)), # StripByteCounts
+        (284, 3, 1, 1),            # PlanarConfiguration
+    ]
+    if include_bps:
+        entries.append((258, 3, len(bits), 0))  # BitsPerSample（数组，稍后回填）
+    entries.sort(key=lambda item: item[0])
+
+    count = len(entries)
+    ifd_offset = 8
+    ifd_size = 2 + count * 12 + 4
+    bps_offset = ifd_offset + ifd_size
+    strip_offset = bps_offset + 2 * len(bits)
+
+    out = bytearray(b"II" + struct.pack("<HI", 42, ifd_offset) + struct.pack("<H", count))
+    for tag, ftype, number, value in entries:
+        if tag == 258:
+            out += struct.pack("<HHII", tag, ftype, number, bps_offset)
+        elif tag == 273:
+            out += struct.pack("<HHII", tag, ftype, number, strip_offset)
+        elif ftype == 3:
+            out += struct.pack("<HHI", tag, ftype, number) + struct.pack("<HH", value, 0)
+        else:
+            out += struct.pack("<HHII", tag, ftype, number, value)
+    out += struct.pack("<I", 0)  # 下一个 IFD
+    out += b"".join(struct.pack("<H", bit) for bit in bits)
+    out += payload
+    return bytes(out)
+
+
+def _make_psd(depth: int = 8, channels: int = 3, width: int = 2, height: int = 1) -> bytes:
+    """手写 PSD 头 + 平面像素数据（8 位时 Pillow 可正常解码）。"""
+    import struct
+
+    header = b"8BPS" + struct.pack(">H", 1) + b"\x00" * 6 + struct.pack(">H", channels)
+    header += struct.pack(">I", height) + struct.pack(">I", width)
+    header += struct.pack(">H", depth) + struct.pack(">H", 3)
+    planes = b"".join(
+        bytes([(channel + 1) * 10 + index for index in range(width * height)])
+        for channel in range(channels)
+    )
+    return (
+        header
+        + struct.pack(">I", 0)   # Color Mode Data
+        + struct.pack(">I", 0)   # Image Resources
+        + struct.pack(">I", 0)   # Layer and Mask Info
+        + struct.pack(">H", 0)   # 压缩方式 = raw
+        + planes
+    )
+
+
+def _make_8bit_jp2() -> bytes:
+    """Pillow 写出的 8 位 JP2（码流本身有损，但转换的是解码后的像素）。"""
+    buf = io.BytesIO()
+    make_image("RGB", (8, 8)).save(buf, "JPEG2000")
     return buf.getvalue()
 
 
@@ -247,3 +326,105 @@ def test_plan_output_overwrite_same_format_overwrites_in_place(tmp_path):
     assert target == src
     target = plan_output(src, None, OutputMode.OVERWRITE)
     assert target == src
+
+
+def test_convert_16bit_rgb_tiff_to_webp_is_rejected():
+    """16 位 RGB TIFF：Pillow 会降成 8 位，必须在编码前就拒绝。"""
+    src = _make_tiff(bits=(16, 16, 16))
+    with pytest.raises(UnsupportedFormatError) as excinfo:
+        convert_bytes(src, "tiff", "webp")
+    message = str(excinfo.value)
+    assert "位深" in message or "精度" in message
+
+
+def test_convert_16bit_rgb_tiff_to_png_is_rejected():
+    """目标是 PNG 也一样拒绝：解码阶段已经丢了精度，不能标称「像素级无损」。"""
+    src = _make_tiff(bits=(16, 16, 16))
+    with pytest.raises(UnsupportedFormatError) as excinfo:
+        convert_bytes(src, "tiff", "png")
+    message = str(excinfo.value)
+    assert "位深" in message or "精度" in message
+
+
+def test_convert_8bit_rgb_tiff_to_png_succeeds():
+    """防误伤：8 位 TIFF 必须照常转换且像素一致。"""
+    src = _make_tiff(bits=(8, 8, 8))
+    out = convert_bytes(src, "tiff", "png")
+    assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    check = verify_lossless(src, out, fmt="png")
+    assert check.identical, check.reason
+
+
+def test_convert_16bit_gray_tiff_keeps_precision_for_png():
+    """16 位灰度 TIFF：PNG 目标能承载 16 位，应保留数值；WebP 目标必须拒绝。"""
+    img = Image.new("I;16", (2, 1))
+    img.putpixel((0, 0), 1000)
+    img.putpixel((1, 0), 50000)
+    buf = io.BytesIO()
+    img.save(buf, "TIFF")
+    src = buf.getvalue()
+
+    out = convert_bytes(src, "tiff", "png")
+    decoded = Image.open(io.BytesIO(out))
+    assert decoded.mode == "I;16"
+    assert [decoded.getpixel((i, 0)) for i in range(2)] == [1000, 50000]
+
+    with pytest.raises(UnsupportedFormatError) as excinfo:
+        convert_bytes(src, "tiff", "webp")
+    assert "位深" in str(excinfo.value) or "精度" in str(excinfo.value)
+
+
+def test_convert_tiff_without_bits_per_sample_is_rejected():
+    """位深无法确证时必须拒绝，而不是假设 8 位。"""
+    src = _make_tiff(bits=(), include_bps=False)
+    with pytest.raises(UnsupportedFormatError) as excinfo:
+        convert_bytes(src, "tiff", "png")
+    assert "位深" in str(excinfo.value)
+
+
+def test_convert_16bit_psd_to_webp_is_rejected():
+    src = _make_psd(depth=16)
+    with pytest.raises(UnsupportedFormatError) as excinfo:
+        convert_bytes(src, "psd", "webp")
+    message = str(excinfo.value)
+    assert "位深" in message or "精度" in message
+
+
+def test_convert_16bit_psd_to_png_does_not_produce_output():
+    """16 位 PSD 不允许产出「无损」文件（解码不了就失败，绝不谎报）。"""
+    src = _make_psd(depth=16)
+    with pytest.raises(LosslessCompressorError):
+        convert_bytes(src, "psd", "png")
+
+
+def test_convert_8bit_psd_to_png_succeeds():
+    """防误伤：8 位 PSD 必须照常转换且像素一致。"""
+    src = _make_psd(depth=8)
+    out = convert_bytes(src, "psd", "png")
+    assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    check = verify_lossless(src, out, fmt="png")
+    assert check.identical, check.reason
+
+
+def test_convert_8bit_jp2_to_png_succeeds():
+    """防误伤：8 位 JP2 必须照常转换（位深从 jp2h/ihdr 解析）。"""
+    src = _make_8bit_jp2()
+    out = convert_bytes(src, "jp2", "png")
+    assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    check = verify_lossless(src, out, fmt="png")
+    assert check.identical, check.reason
+
+
+def test_pipeline_rejects_16bit_tiff_without_producing_file(tmp_path):
+    """pipeline 层：16 位 TIFF 转 WebP 落 FAILED，且不产出任何文件。"""
+    src = tmp_path / "a.tiff"
+    src.write_bytes(_make_tiff(bits=(16, 16, 16)))
+    before = src.read_bytes()
+    dst = tmp_path / "out"
+
+    result = process_file(src, OutputMode.TO_DIRECTORY, dst_dir=dst, target_fmt="webp")
+
+    assert result.status == status.FAILED
+    assert "位深" in result.message or "精度" in result.message
+    assert not (dst / "a.webp").exists()
+    assert src.read_bytes() == before
