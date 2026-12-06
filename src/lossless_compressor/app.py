@@ -1,0 +1,23 @@
+"""程序入口。"""
+from __future__ import annotations
+
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+from .ui.main_window import MainWindow
+
+
+def main() -> int:
+    """启动 GUI，返回进程退出码。"""
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    app.setApplicationName("无损图片压缩大师")
+    window = MainWindow()
+    window.show()
+    return int(app.exec())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

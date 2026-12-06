@@ -77,6 +77,7 @@ class _Task(QRunnable):
         emit,
         lock: threading.Semaphore,
         batch: _Batch,
+        target_fmt: str | None = None,
     ) -> None:
         super().__init__()
         self.index = index
@@ -85,6 +86,7 @@ class _Task(QRunnable):
         self.dst_dir = dst_dir
         self.backup_dir = backup_dir
         self.level = level
+        self.target_fmt = target_fmt
         self._emit = emit
         self._lock = lock
         self._batch = batch
@@ -112,12 +114,18 @@ class _Task(QRunnable):
             if self._batch.is_canceled():
                 return None
             try:
+                # 只有确实要转换格式时才传 target_fmt，
+                # 避免改变同格式优化路径的调用形状
+                extra = {}
+                if self.target_fmt:
+                    extra["target_fmt"] = self.target_fmt
                 return process_file(
                     self.path,
                     self.mode,
                     dst_dir=self.dst_dir,
                     backup_dir=self.backup_dir,
                     level=self.level,
+                    **extra,
                 )
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
@@ -186,7 +194,15 @@ class CompressWorker(QObject):
         if batch is not None:
             batch.cancel()
 
-    def start(self, items, mode: OutputMode, dst_dir=None, backup_dir=None, level: int = 2) -> None:
+    def start(
+        self,
+        items,
+        mode: OutputMode,
+        dst_dir=None,
+        backup_dir=None,
+        level: int = 2,
+        target_fmt: str | None = None,
+    ) -> None:
         """提交一批任务。items 为 (行号, 路径) 列表。
 
         新批次会取代旧批次：旧批次 drain 时静默结算，
@@ -213,6 +229,7 @@ class CompressWorker(QObject):
                 self._on_file_done,
                 self._png_lock,
                 batch,
+                target_fmt,
             )
             self._pool.start(task)
 

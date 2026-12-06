@@ -283,3 +283,314 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
     for p in batch_b:
         assert p.exists()
         assert p.stat().st_size > 0
+
+
+# ---------------------------------------------------------------------------
+# 第 15 任务：主窗口与前后对比预览
+# ---------------------------------------------------------------------------
+
+def _pump(ms: int = 400) -> None:
+    """继续驱动事件循环。
+
+    QSignalSpy 在信号发出的线程里就记下了信号，而窗口槽函数是队列连接，
+    必须在主线程里再泵一遍事件，队列中的槽才会真正执行完。
+    """
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    deadline = time.monotonic() + ms / 1000.0
+    while time.monotonic() < deadline:
+        if app is not None:
+            app.processEvents()
+        time.sleep(0.005)
+
+
+def _write_png_bytes(path: Path, variant: int = 0, size=(64, 64)) -> bytes:
+    from tests.fixtures import encode, make_image
+
+    data = encode(make_image("RGB", size, variant=variant), "PNG")
+    path.write_bytes(data)
+    return data
+
+
+def test_main_window_adds_paths_and_scans_folders_recursively(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src)
+    nested_dir = tmp_path / "sub" / "deep"
+    nested_dir.mkdir(parents=True)
+    nested = nested_dir / "b.png"
+    _write_png_bytes(nested, variant=1)
+    note = tmp_path / "note.txt"
+    note.write_text("not an image", encoding="utf-8")
+
+    win = MainWindow()
+    win.add_paths([src, tmp_path])
+
+    # 同一个文件不重复入表
+    assert win.model.rowCount() == 3
+    names = {win.model.row_at(i).path.name for i in range(win.model.rowCount())}
+    assert names == {"a.png", "b.png", "note.txt"}
+
+    win.close()
+
+
+def test_main_window_marks_non_image_and_never_touches_it(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    note = tmp_path / "note.txt"
+    note.write_text("not an image", encoding="utf-8")
+    before_hash = note.read_bytes()
+    before_mtime = note.stat().st_mtime_ns
+
+    png = tmp_path / "ok.png"
+    _write_png_bytes(png)
+
+    win = MainWindow()
+    win.add_paths([note])
+
+    row = win.model.row_at(0)
+    assert row is not None
+    assert row.status == status.SKIPPED_NOT_IMAGE
+    assert "非图片" in row.message
+
+    # 非图片不进入压缩流程，内容与 mtime 都不变
+    win.add_paths([png])
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 10000), "finished 未在超时内发出"
+    _pump()
+    assert note.read_bytes() == before_hash
+    assert note.stat().st_mtime_ns == before_mtime
+    assert win.model.row_at(0).status == status.SKIPPED_NOT_IMAGE
+
+    win.close()
+
+
+def test_main_window_backup_mode_end_to_end(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    original = _write_png_bytes(src, size=(128, 128))
+
+    win = MainWindow()
+    win.add_paths([src])
+
+    # 默认就是最安全的「自动备份」
+    assert win._output_mode() is OutputMode.OVERWRITE_WITH_BACKUP
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump()
+
+    row = win.model.row_at(0)
+    assert row.status == status.OK, row.message
+
+    # 成功判定：输出文件存在且非空
+    assert src.exists()
+    assert src.stat().st_size > 0
+
+    # 备份目录里有原图
+    backup = tmp_path / "_backup" / "a.png"
+    assert backup.is_file()
+    assert backup.stat().st_size > 0
+    assert backup.read_bytes() == original
+
+    # 统计：已处理数、成功数、总节省字节与百分比
+    stats = win.stats_label.text()
+    assert "已处理 1" in stats
+    assert "成功 1" in stats
+    assert "节省" in stats
+
+    # finished 之后「开始压缩」才重新可用
+    assert win.act_start.isEnabled()
+    assert not win.act_cancel.isEnabled()
+
+    win.close()
+
+
+def test_main_window_converts_to_webp_into_output_directory(qapp, tmp_path):
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    original = _write_png_bytes(src)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    win = MainWindow()
+    win.add_paths([src])
+
+    # 选 WebP：必须自动切到「输出到新目录」
+    win.fmt_combo.setCurrentIndex(2)
+    assert win._target_fmt() == "webp"
+    assert win._output_mode() is OutputMode.TO_DIRECTORY
+    win.set_output_dir(out_dir)
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump()
+
+    row = win.model.row_at(0)
+    assert row.status == status.OK, row.message
+
+    produced = out_dir / "a.webp"
+    assert produced.is_file()
+    assert produced.stat().st_size > 0
+
+    # 像素必须与源图完全一致
+    check = verify_lossless(original, produced.read_bytes())
+    assert check.identical, check.reason
+
+    # 跨格式转换不得改动原文件
+    assert src.read_bytes() == original
+
+    win.close()
+
+
+def test_main_window_preview_shows_real_original_and_result(qapp, tmp_path):
+    """对比预览必须给出真实的“原图 vs 结果图”（澄清 6）。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src, size=(128, 128))
+
+    win = MainWindow()
+    win.add_paths([src])
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump()
+
+    row = win.model.row_at(0)
+    assert row.status == status.OK, row.message
+
+    dialog, widget = win._build_preview_dialog(0, row)
+    try:
+        # 备份模式：原图取自 _backup，结果图取自当前文件
+        assert widget.caption.text() == "像素完全一致"
+        pixmap = widget.canvas.pixmap()
+        assert pixmap is not None and not pixmap.isNull()
+    finally:
+        dialog.close()
+
+    win.close()
+
+
+def test_comparison_widget_reports_identical_pixels(qapp):
+    from tests.fixtures import encode, make_image
+
+    from lossless_compressor.ui.preview import ComparisonWidget
+
+    data = encode(make_image("RGB", (32, 32)), "PNG")
+    widget = ComparisonWidget()
+    widget.set_images(data, data)
+
+    assert widget.caption.text() == "像素完全一致"
+    pixmap = widget.canvas.pixmap()
+    assert pixmap is not None
+    assert not pixmap.isNull()
+
+
+def test_comparison_widget_reports_pixel_difference(qapp):
+    from tests.fixtures import encode, make_image
+
+    from lossless_compressor.ui.preview import ComparisonWidget
+
+    left = encode(make_image("RGB", (32, 32), variant=0), "PNG")
+    right = encode(make_image("RGB", (32, 32), variant=7), "PNG")
+    widget = ComparisonWidget()
+    widget.set_images(left, right)
+
+    assert widget.caption.text() == "存在像素差异"
+    pixmap = widget.canvas.pixmap()
+    assert pixmap is not None
+    assert not pixmap.isNull()
+
+
+def test_main_window_warns_when_output_directory_missing(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src)
+
+    win = MainWindow()
+    win.add_paths([src])
+    win.mode_combo.setCurrentIndex(1)  # 输出到新目录
+    assert win._output_mode() is OutputMode.TO_DIRECTORY
+
+    warnings = []
+    win._warn = lambda text: warnings.append(text)
+
+    win.start()
+
+    assert warnings, "未指定输出目录时必须给出明确提示"
+    assert "输出目录" in warnings[0]
+    # 没有开始处理，状态仍是待处理
+    assert win.model.row_at(0).status == "待处理"
+
+    win.close()
+
+
+def test_main_window_refuses_conversion_with_overwrite_mode(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src)
+
+    win = MainWindow()
+    win.add_paths([src])
+    win.fmt_combo.setCurrentIndex(2)  # WebP，自动切到输出到新目录
+    win.mode_combo.setCurrentIndex(0)  # 手动切回覆盖原文件
+
+    warnings = []
+    win._warn = lambda text: warnings.append(text)
+
+    win.start()
+
+    assert warnings, "跨格式转换覆盖原文件时必须给出明确提示"
+    assert "不能覆盖原文件" in warnings[0]
+    assert win.model.row_at(0).status == "待处理"
+
+    win.close()
+
+
+def test_main_window_cancel_keeps_start_disabled_until_finished(qapp, tmp_path):
+    from lossless_compressor.ui.main_window import MainWindow
+
+    files = [tmp_path / f"p{i}.png" for i in range(6)]
+    for f in files:
+        _write_png_bytes(f, size=(128, 128))
+
+    win = MainWindow()
+    win.add_paths(files)
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert not win.act_start.isEnabled()
+
+    win.cancel()
+
+    # 取消后立刻不能重新开始，必须等 finished
+    assert not win.act_start.isEnabled()
+    assert not win.act_cancel.isEnabled()
+
+    assert _wait_for(fin, 20000), "取消后 finished 未发出"
+    _pump()
+    assert win.act_start.isEnabled()
+
+    win.close()
+
+
+def test_app_main_is_callable(qapp, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from lossless_compressor import app as app_mod
+
+    monkeypatch.setattr(QApplication, "exec", lambda self: 0)
+    assert app_mod.main() == 0
