@@ -7,8 +7,8 @@ htmlcov/
 build/
 dist/
 *.spec.bak
-vendor/*.exe
-vendor/*.dll
-vendor/*.zip
-vendor/SHA256SUMS
+vendor/**/*.exe
+vendor/**/*.dll
+vendor/**/*.zip
+vendor/cache/
 .superpowers/

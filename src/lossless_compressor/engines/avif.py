@@ -1,41 +1,24 @@
 """AVIF 引擎：需要 libavif 原生库，缺失时禁用而非降级为有损。"""
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 from ..core.errors import EngineError, UnsupportedFormatError
+from ..core.paths import find_tool
 from ..core.verify import assert_lossless
 from .base import Engine, EngineResult
 
-# libavif 原生库的可执行文件名，按平台区分。
-_AVIFENC_NAMES = ("avifenc.exe", "avifenc")
-
-
-def _find_avifenc() -> str | None:
-    """在 vendor/ 与 PATH 中查找 avifenc。"""
-    vendor = Path(__file__).resolve().parents[3] / "vendor"
-    for name in _AVIFENC_NAMES:
-        candidate = vendor / name
-        if candidate.is_file():
-            return str(candidate)
-    for name in _AVIFENC_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
-
 
 def is_avif_lossless_available() -> bool:
-    """libavif 原生库是否可用。"""
-    return _find_avifenc() is not None
+    """libavif 原生库是否可用。查找路径统一走 core.paths.find_tool。"""
+    return find_tool("avifenc") is not None
 
 
 def optimize_avif(data: bytes, level: int = 2) -> bytes:
     """用 avifenc --lossless 重编码 AVIF。"""
-    exe = _find_avifenc()
+    exe = find_tool("avifenc")
     if exe is None:
         raise UnsupportedFormatError(
             "AVIF 真无损需要 libavif 原生库（avifenc），当前未安装。"
