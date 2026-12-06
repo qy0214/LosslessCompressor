@@ -145,12 +145,12 @@ def test_worker_runs_real_png_task(qapp, tmp_path):
     result = args[1]
     assert isinstance(result, FileResult)
     assert result.path == src
-    assert result.status in (
-        status.OK,
-        status.FAILED,
-        status.UNSUPPORTED,
-        status.SKIPPED_NOT_IMAGE,
-    )
+    # 必须是真正的成功：引擎缺失或压缩抛错都不算通过
+    assert result.status == status.OK, result.message
+    # 输出文件存在且非空
+    assert src.exists()
+    assert src.stat().st_size > 0
+    assert src.stat().st_size == result.new_size
 
     assert prog.count() == 1
     pargs = prog.at(0)
@@ -178,3 +178,108 @@ def test_worker_cancel_still_emits_finished_once(qapp, tmp_path):
     last = prog.at(prog.count() - 1)
     assert last[0] == len(items)
     assert last[1] == len(items)
+
+
+def test_worker_task_exception_does_not_stall_batch(qapp):
+    """单个任务抛异常时，整批仍要正常收尾（否则界面永久卡死）。"""
+    worker = CompressWorker()
+    done = _spy(worker.file_done)
+    prog = _spy(worker.progress)
+    fin = _spy(worker.finished)
+
+    # 路径含 NUL：open() 抛 ValueError，且不会被 detect_format 的 OSError 捕获
+    bad = Path("bad\x00name.png")
+    worker.start([(0, bad)], OutputMode.OVERWRITE)
+
+    assert _wait_for(fin, 10000), "任务异常导致整批卡死，finished 未发出"
+    assert fin.count() == 1
+    assert done.count() == 1
+    assert prog.count() == 1
+
+    result = done.at(0)[1]
+    assert isinstance(result, FileResult)
+    assert result.status == status.FAILED
+
+
+def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_path, monkeypatch):
+    """取消后立刻重启，已取消批次的任务不得复活（数据安全红线）。
+
+    用一批阻塞任务占满线程池，保证 A 批在 cancel() 时还排在队列里；
+    若取消标志是全局共享的，start() 会把它重置，A 批任务就会复活并改写用户文件。
+    """
+    import threading
+
+    from lossless_compressor.ui import worker as worker_mod
+
+    batch_a = [_write_png(tmp_path / f"a{i}.png") for i in range(4)]
+    batch_b = [_write_png(tmp_path / f"b{i}.png") for i in range(2)]
+    blockers = [
+        _write_png(tmp_path / f"blocker{i}.png")
+        for i in range(worker_mod.worker_threads())
+    ]
+
+    calls = []
+    real_process_file = worker_mod.process_file
+    gate = threading.Event()
+
+    def fake_process_file(path, mode, dst_dir=None, backup_dir=None, level=2, write=True):
+        calls.append(Path(path))
+        if Path(path).name.startswith("blocker"):
+            # 占住工作线程，让后续批次的任务只能排队
+            gate.wait(20)
+            return FileResult(
+                path=Path(path),
+                fmt="png",
+                original_size=0,
+                new_size=0,
+                saved=0,
+                status=status.OK,
+                message="blocker",
+            )
+        return real_process_file(
+            path,
+            mode,
+            dst_dir=dst_dir,
+            backup_dir=backup_dir,
+            level=level,
+            write=write,
+        )
+
+    monkeypatch.setattr(worker_mod, "process_file", fake_process_file)
+
+    worker = CompressWorker()
+    done = _spy(worker.file_done)
+    fin = _spy(worker.finished)
+
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in batch_a}
+
+    # 1) 占满线程池
+    worker.start([(i, p) for i, p in enumerate(blockers)], OutputMode.OVERWRITE)
+    # 2) 提交 A 批后立即取消
+    worker.start([(i, p) for i, p in enumerate(batch_a)], OutputMode.OVERWRITE)
+    worker.cancel()
+    # 3) 立刻重启 B 批
+    worker.start([(i, p) for i, p in enumerate(batch_b)], OutputMode.OVERWRITE)
+
+    gate.set()
+
+    assert _wait_for(fin, 20000), "重启后的批次未在超时内结束"
+    # 只有当前批次发出 finished：被取代的 A 批 drain 时静默结算
+    assert fin.count() == 1, "finished 应恰好一次"
+
+    # A 批文件内容与 mtime 都没被改动
+    for p in batch_a:
+        assert p.read_bytes() == before[p][0], f"{p.name} 内容被改动"
+        assert p.stat().st_mtime_ns == before[p][1], f"{p.name} 的 mtime 被改动"
+    # A 批任务从未进入处理流程
+    assert [c for c in calls if c in batch_a] == []
+
+    # B 批正常完成
+    assert done.count() == len(batch_b)
+    for i in range(len(batch_b)):
+        result = done.at(i)[1]
+        assert isinstance(result, FileResult)
+        assert result.status == status.OK, result.message
+    for p in batch_b:
+        assert p.exists()
+        assert p.stat().st_size > 0

@@ -2,6 +2,12 @@
 
 跨线程只通过 Signal 通信：工作线程只调用 worker 的内部回调，
 所有对外通知（file_done / progress / finished）都由 Signal 发出。
+
+批次模型：
+    每批任务拥有独立的取消事件与计数。取消只影响当前批次；
+    已取消批次的任务此后永远不会再执行处理，不会被后续 start() 复活。
+    被新批次取代的旧批次在 drain（inflight 归零）时静默结算，
+    不污染新批次的 file_done / progress。
 """
 from __future__ import annotations
 
@@ -13,7 +19,7 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ..core.detect import detect_format
 from ..core.output import OutputMode
-from ..core.pipeline import FileResult, process_file
+from ..core.pipeline import FileResult, process_file, status
 
 
 def _cpu_count() -> int:
@@ -30,10 +36,33 @@ def png_semaphore() -> int:
     return max(1, _cpu_count() // 4)
 
 
+class _Batch:
+    """一批任务的独立状态。
+
+    取消事件与计数都属于批次本身，批次之间互不影响：
+    取消一个批次不会影响其它批次，正在跑的批次也不会被别的批次重置。
+    """
+
+    def __init__(self, batch_id: int, total: int) -> None:
+        self.id = batch_id
+        self.total = total
+        self.completed = 0
+        self.inflight = total
+        self.finished_emitted = False
+        self.cancel_event = threading.Event()
+
+    def is_canceled(self) -> bool:
+        return self.cancel_event.is_set()
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+
+
 class _Task(QRunnable):
     """单个文件的处理任务。
 
-    emit(index, result): result 为 FileResult 表示真正处理过；
+    无论成功、失败还是抛异常，run() 都保证只回调 worker 一次：
+    result 为 FileResult 表示已处理（成功或失败），
     result 为 None 表示任务被取消（未做任何处理）。
     """
 
@@ -47,11 +76,9 @@ class _Task(QRunnable):
         level: int,
         emit,
         lock: threading.Semaphore,
-        is_canceled,
-        batch_id: int = 0,
+        batch: _Batch,
     ) -> None:
         super().__init__()
-        self.batch_id = batch_id
         self.index = index
         self.path = Path(path)
         self.mode = mode
@@ -60,56 +87,68 @@ class _Task(QRunnable):
         self.level = level
         self._emit = emit
         self._lock = lock
-        self._is_canceled = is_canceled
+        self._batch = batch
 
     def run(self) -> None:
-        if self._is_canceled():
+        # 顶层兜底：任何异常都不能逃出 run()，
+        # 否则 _on_file_done 不会被调用，整批的 inflight 降不到 0，
+        # finished 永不发出，界面会永久卡在“处理中”。
+        try:
+            result = self._process()
+        except Exception as exc:
+            result = self._failed_result(exc)
+        self._safe_emit(result)
+
+    def _process(self) -> FileResult | None:
+        if self._batch.is_canceled():
             # 已取消：不做任何处理，交给 worker 记账，保证完成计数仍然闭合。
-            self._safe_emit(None)
-            return
+            return None
 
         # PNG 任务需要限流：oxipng 内部已多线程，并发过高会过度订阅。
         # 格式判定只认魔数，扩展名不参与。
         is_png = detect_format(self.path) == "png"
         acquired = self._lock.acquire() if is_png else False
         try:
-            if self._is_canceled():
-                result = None
-            else:
-                try:
-                    result: FileResult = process_file(
-                        self.path,
-                        self.mode,
-                        dst_dir=self.dst_dir,
-                        backup_dir=self.backup_dir,
-                        level=self.level,
-                    )
-                except Exception as exc:  # 单个文件失败不能影响整批
-                    result = FileResult(
-                        path=self.path,
-                        fmt="",
-                        original_size=self._size(),
-                        new_size=self._size(),
-                        saved=0,
-                        status="failed",
-                        message=str(exc),
-                    )
+            if self._batch.is_canceled():
+                return None
+            try:
+                return process_file(
+                    self.path,
+                    self.mode,
+                    dst_dir=self.dst_dir,
+                    backup_dir=self.backup_dir,
+                    level=self.level,
+                )
+            except Exception as exc:  # 单个文件失败不能影响整批
+                return self._failed_result(exc)
         finally:
             if acquired:
                 self._lock.release()
-        self._safe_emit(result)
+
+    def _failed_result(self, exc: BaseException) -> FileResult:
+        size = self._size()
+        return FileResult(
+            path=self.path,
+            fmt="",
+            original_size=size,
+            new_size=size,
+            saved=0,
+            status=status.FAILED,
+            message=str(exc),
+        )
 
     def _safe_emit(self, result) -> None:
         """通知 worker。worker 已被销毁时安静退出，避免线程里抛异常。"""
         try:
-            self._emit(self.batch_id, self.index, result)
+            self._emit(self._batch, self.index, result)
         except RuntimeError:
             pass
 
     def _size(self) -> int:
         try:
             return self.path.stat().st_size
-        except OSError:
+        except Exception:
+            # 路径非法（含 NUL）、文件不存在、是目录等一律按 0 处理
             return 0
 
 
@@ -119,7 +158,7 @@ class CompressWorker(QObject):
     信号：
         file_done(int, object)  行号, FileResult
         progress(int, int)      已完成数, 总数
-        finished()              一批任务全部结束（含被取消）时发出，且至多一次
+        finished()              当前批次结束（含被取消）时发出，且至多一次
     """
 
     file_done = Signal(int, object)
@@ -132,37 +171,35 @@ class CompressWorker(QObject):
         self._pool.setMaxThreadCount(worker_threads())
         self._state_lock = threading.Lock()
         self._png_lock = threading.Semaphore(png_semaphore())
-        self._canceled = False
-        self._completed = 0
-        self._total = 0
-        self._inflight = 0
-        self._finished_emitted = False
-        self._batch_id = 0
+        self._batch_seq = 0
+        self._current: _Batch | None = None
 
     # -- 对外接口 ---------------------------------------------------------
     def cancel(self) -> None:
-        """请求取消。
+        """请求取消当前批次。
 
-        已在运行的任务跑完当前文件后停止；排队中的任务会被跳过处理，
-        但仍计入完成数，保证 finished 一定会发出且只发一次。
+        只设置当前批次的取消事件，其它批次的事件不受影响；
+        已取消批次的任务此后永远不会再执行处理，不会被后续 start() 复活。
         """
         with self._state_lock:
-            self._canceled = True
+            batch = self._current
+        if batch is not None:
+            batch.cancel()
 
     def start(self, items, mode: OutputMode, dst_dir=None, backup_dir=None, level: int = 2) -> None:
-        """提交一批任务。items 为 (行号, 路径) 列表。"""
+        """提交一批任务。items 为 (行号, 路径) 列表。
+
+        新批次会取代旧批次：旧批次 drain 时静默结算，
+        不会污染新批次的 file_done / progress。
+        """
         items = list(items)
         with self._state_lock:
-            self._batch_id += 1
-            batch_id = self._batch_id
-            self._canceled = False
-            self._completed = 0
-            self._total = len(items)
-            self._inflight = len(items)
-            self._finished_emitted = False
+            self._batch_seq += 1
+            batch = _Batch(self._batch_seq, len(items))
+            self._current = batch
 
         if not items:
-            self._emit_finished()
+            self._drain(batch)
             return
 
         for index, path in items:
@@ -175,40 +212,39 @@ class CompressWorker(QObject):
                 level,
                 self._on_file_done,
                 self._png_lock,
-                self._is_canceled,
-                batch_id,
+                batch,
             )
             self._pool.start(task)
 
     # -- 内部实现 ---------------------------------------------------------
-    def _is_canceled(self) -> bool:
-        with self._state_lock:
-            return self._canceled
-
-    def _on_file_done(self, batch_id: int, index: int, result) -> None:
+    def _on_file_done(self, batch: _Batch, index: int, result) -> None:
         """工作线程回调。计数与判定都在锁保护下完成。"""
         with self._state_lock:
-            if batch_id != self._batch_id:
-                # 上一批任务的迟到回调，丢弃，避免污染当前批次计数
-                return
-            self._completed += 1
-            completed = self._completed
-            total = self._total
-            self._inflight -= 1
-            last = self._inflight <= 0 and not self._finished_emitted
-            if last:
-                self._finished_emitted = True
+            batch.completed += 1
+            batch.inflight -= 1
+            completed = batch.completed
+            total = batch.total
+            drained = batch.inflight <= 0 and not batch.finished_emitted
+            if drained:
+                batch.finished_emitted = True
+            is_current = self._current is batch
+
+        if not is_current:
+            # 已被新批次取代的旧批次：静默结算，不污染新批次的信号
+            return
 
         if result is not None:
             self.file_done.emit(index, result)
         self.progress.emit(completed, total)
-        if last:
+        if drained:
             self.finished.emit()
 
-    def _emit_finished(self) -> None:
-        """保证一批任务结束时 finished 至多发出一次。"""
+    def _drain(self, batch: _Batch) -> None:
+        """批次结算。当前批次恰好发一次 finished，旧批次静默结束。"""
         with self._state_lock:
-            if self._finished_emitted:
+            if batch.inflight > 0 or batch.finished_emitted:
                 return
-            self._finished_emitted = True
-        self.finished.emit()
+            batch.finished_emitted = True
+            is_current = self._current is batch
+        if is_current:
+            self.finished.emit()
