@@ -62,13 +62,18 @@ def detect_format(path: Path | str) -> str | None:
         return "jp2"
     if head[:4] == b"8BPS":
         return "psd"
-    # ICONDIR（ICO）是 00 00 01 00；CUR（光标）是 00 00 02 00
-    if head[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"):
-        return "ico"
 
-    # ftyp 容器：长度字段可变，必须检查 offset 4 处为 ftyp 再读品牌
+    # ftyp 容器：长度字段可变，必须检查 offset 4 处为 ftyp 再读品牌。
+    # 必须排在 ICO 判定之前：ISOBMFF 的首盒长度字段恰好是 256 字节时，
+    # 文件头 4 字节就是 00 00 01 00，与 ICONDIR 撞车。
     if head[4:8] == b"ftyp":
         return _FTYP_BRANDS.get(head[8:12], "heif")
+
+    # ICONDIR（ICO）是 00 00 01 00；CUR（光标）是 00 00 02 00。
+    # ICONDIR 结构为 reserved u16=0、type u16=1/2、count u16>=1，
+    # 这里额外要求 count >= 1（head[4:6] 非零），进一步降低误判面。
+    if head[:4] in (b"\x00\x00\x01\x00", b"\x00\x00\x02\x00") and head[4:6] != b"\x00\x00":
+        return "ico"
 
     stripped = head.lstrip()
     if stripped.startswith(b"<?xml") and b"<svg" in head:

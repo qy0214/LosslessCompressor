@@ -164,10 +164,14 @@ def _box(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", 8 + len(payload)) + kind + payload
 
 
+def _av1c_container_from_payload(payload: bytes) -> bytes:
+    """最小 ISOBMFF 容器，内含一个给定负载的 av1C 盒。"""
+    return _box(b"ftyp", b"avif" + b"\x00" * 8) + _box(b"av1C", payload)
+
+
 def _av1c_container(byte1: int, byte2: int) -> bytes:
-    """最小 ISOBMFF 容器，内含一个 av1C 盒（byte1=版本或 seq_level_idx_0，byte2=标志位）。"""
-    av1c = _box(b"av1C", bytes([0x81, byte1, byte2]) + b"\x00" * 3)
-    return _box(b"ftyp", b"avif" + b"\x00" * 8) + av1c
+    """最小 ISOBMFF 容器，内含一个 av1C 盒（byte1=seq_profile|seq_level_idx_0，byte2=标志位）。"""
+    return _av1c_container_from_payload(bytes([0x81, byte1, byte2]) + b"\x00" * 3)
 
 
 def _pixi_container(bits: tuple[int, ...], byte1: int = 8, byte2: int = 0x00) -> bytes:
@@ -469,11 +473,47 @@ def test_av1c_8bit_never_uses_seq_level_idx_as_depth(level_byte):
     assert _isobmff_bit_depth(_av1c_container(level_byte, 0x00)) == 8
 
 
-def test_av1c_spec_layout_is_parsed():
-    """真实 av1C：byte1 恒为 version=0x01，标志位在 byte2 的 bit3/bit2。"""
-    assert _isobmff_bit_depth(_av1c_container(0x01, 0x09)) == 10
-    assert _isobmff_bit_depth(_av1c_container(0x01, 0x0D)) == 12
-    assert _isobmff_bit_depth(_av1c_container(0x01, 0x01)) == 8
+def test_av1c_real_8bit_payload_is_parsed_as_8():
+    """复审员实测的真实 8 位 AVIF 的 av1C 负载。"""
+    payload = bytes.fromhex("81000c0000000013")
+    assert _isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
+
+
+def test_av1c_level_1_payload_is_not_misread_as_12bit():
+    """seq_level_idx_0=1（level 2.0，小图常见）时 payload[1]==0x01，必须仍解析成 8 位。
+
+    上一轮把 payload[1]==0x01 误当成「另一种布局」并取两种读法的最大值，
+    结果这种合法的 8 位 AVIF 被判成 12 位、对所有目标格式全被拒。
+    """
+    payload = bytes.fromhex("81010c0000000013")
+    assert _isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
+
+
+def test_av1c_high_bitdepth_flags():
+    """byte2 的 bit6 = high_bitdepth、bit5 = twelve_bit。"""
+    assert _isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
+    assert _isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
+    assert _isobmff_bit_depth(_av1c_container(8, 0x00)) == 8
+
+
+def test_av1c_without_marker_is_not_parsed():
+    assert _isobmff_bit_depth(_av1c_container_from_payload(bytes([0x80, 0x00, 0x0C]))) is None
+
+
+def test_real_avif_written_by_pillow_is_parsed_as_8bit():
+    """用 Pillow 的 libavif 插件生成真实 AVIF，确认判成 8 位且能正常转换。"""
+    buf = io.BytesIO()
+    try:
+        make_image("RGB", (16, 16)).save(buf, "AVIF")
+    except Exception:  # pragma: no cover - 取决于 Pillow 是否带 AVIF 支持
+        pytest.skip("本机 Pillow 不支持 AVIF 写出")
+    data = buf.getvalue()
+    assert _isobmff_bit_depth(data) == 8
+    out = convert_bytes(data, "avif", "png")
+    assert out[:8] == b"\x89PNG\r\n\x1a\n"
+    # 跨格式：Pillow 解码静态 AVIF 会给出默认时长 1000ms，帧时长是元数据不是像素
+    check = verify_lossless(data, out, fmt="png", check_duration=False)
+    assert check.identical, check.reason
 
 
 def test_pixi_and_av1c_inconsistency_takes_the_larger_depth():

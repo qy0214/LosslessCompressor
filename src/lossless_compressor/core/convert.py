@@ -191,33 +191,25 @@ def _plausible_box(data: bytes, type_offset: int) -> bool:
 def _av1c_bit_depth(payload: bytes) -> int | None:
     """从 av1C 盒负载解析 AV1 的位深。
 
-    标志字节固定在 payload[2]，但存在两种布局：
+    AV1CodecConfigurationRecord 只有一种布局，位深标志只出现在 byte2：
 
-    - 规范布局（真实 av1C 盒）：payload[1] 恒为 version=0x01，
-      payload[2] 的 bit3 = high_bitdepth(0x08)、bit2 = twelve_bit(0x04)；
-    - 序列头布局：payload[1] = seq_profile|seq_level_idx_0，
-      payload[2] 的 bit6 = high_bitdepth(0x40)、bit5 = twelve_bit(0x20)。
+    - byte0 = marker(1) | version(7) = 0x81；
+    - byte1 = seq_profile(3) | seq_level_idx_0(5)（**与位深无关，不参与推算**）；
+    - byte2 = seq_tier(1) | high_bitdepth(1) | twelve_bit(1) | monochrome(1)
+      | chroma_subsampling_x(1) | chroma_subsampling_y(1)
+      | chroma_sample_position(2)。
 
-    两种都解析并取更大的深度（宁可拒绝也不放过精度损失），
-    payload[1] 只用于判断盒子更像哪种布局，**不参与位深推算**。
+    因此 high_bitdepth = byte2 & 0x40、twelve_bit = byte2 & 0x20：
+    twelve_bit 为 1 -> 12 位，high_bitdepth 为 1 -> 10 位，否则 8 位。
     """
     if len(payload) < 3 or payload[0] != 0x81:
         return None
     byte2 = payload[2]
-
-    def to_depth(high: int, twelve: int) -> int:
-        if twelve:
-            return 12
-        if high:
-            return 10
-        return 8
-
-    spec_depth = to_depth(byte2 & 0x08, byte2 & 0x04)
-    alt_depth = to_depth(byte2 & 0x40, byte2 & 0x20)
-    if payload[1] == 0x01:
-        # 真实 av1C：version 恒为 1，规范读法优先；两种读法不一致时取更大的。
-        return max(spec_depth, alt_depth)
-    return alt_depth
+    if byte2 & 0x20:  # twelve_bit
+        return 12
+    if byte2 & 0x40:  # high_bitdepth
+        return 10
+    return 8
 
 
 def _isobmff_bit_depth(data: bytes) -> int | None:

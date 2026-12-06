@@ -74,6 +74,22 @@ def test_detects_jp2_container_by_magic(tmp_path: Path):
     assert detect_format(path) == "jp2"
 
 
+def test_isobmff_with_256_byte_first_box_is_not_detected_as_ico(tmp_path: Path):
+    """ISOBMFF 首盒长度字段恰为 256 时文件头是 00 00 01 00（与 ICONDIR 撞车）。
+
+    ftyp 判定必须排在 ICO 判定之前，否则这类 AVIF/HEIC 会被当成 ICO。
+    """
+    path = tmp_path / "movie.avif"
+    path.write_bytes(b"\x00\x00\x01\x00" + b"ftyp" + b"avif" + b"\x00" * 248)
+    assert detect_format(path) == "avif"
+
+
+def test_isobmff_with_256_byte_first_box_unknown_brand_is_heif(tmp_path: Path):
+    path = tmp_path / "movie.mp4"
+    path.write_bytes(b"\x00\x00\x01\x00" + b"ftyp" + b"mif1" + b"\x00" * 248)
+    assert detect_format(path) == "heif"
+
+
 def test_rejects_random_binary(tmp_path: Path):
     """随机二进制不能被误判成任何格式。"""
     path = tmp_path / "blob.bin"
