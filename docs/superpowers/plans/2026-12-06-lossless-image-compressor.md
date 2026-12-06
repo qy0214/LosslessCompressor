@@ -3474,3 +3474,37 @@ git commit -m "build: add PyInstaller spec, e2e self-check and README"
 ```
 
 ---
+
+---
+
+## Task 19: 格式转换（补设计文档 §7.4，计划遗漏项）
+
+> **为什么新增这个任务：** 设计文档 §7.4 与用户已确认的功能范围都包含「格式转换（保持原格式 / PNG / WebP / AVIF / JPEG）」，
+> 但原计划的 Task 11 只做了输出策略、Task 15 也没有转换入口，计划第 1586 行还写着「真正的 BMP -> PNG 转换由 Task 11 的格式转换功能显式处理」，
+> 而 Task 11 实际没有该功能 —— 属于计划遗漏。本任务在 Task 15（主窗口）之前补齐内核，Task 15 再接 UI 入口。
+
+**Files:**
+- Create: `src/lossless_compressor/core/convert.py`
+- Create: `tests/test_convert.py`
+- Modify: `src/lossless_compressor/core/output.py`
+- Modify: `src/lossless_compressor/core/pipeline.py`
+- Modify: `tests/test_pipeline.py`
+
+**Interfaces:**
+- `core.convert.CONVERT_TARGETS` — `("png", "webp", "jpeg", "avif")`。
+- `core.convert.LOSSY_TARGETS` — `("jpeg",)`。
+- `core.convert.available_targets() -> list[str]` — 当前可用目标；AVIF 仅当 libavif 原生库可用时才包含。
+- `core.convert.convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90) -> bytes` — 解码后按目标格式重新编码。
+- `core.output.plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path` — `target_fmt` 非空时把结果扩展名换成目标格式扩展名。
+- `core.pipeline.process_file(path, mode, dst_dir=None, backup_dir=None, level=2, write=True, target_fmt=None) -> FileResult`。
+
+**硬规则:**
+- 目标格式 png / webp / avif 必须**像素级无损**：转换后用 `core.verify.verify_lossless` 校验，不通过就拒绝产出（FAILED），绝不产出有损文件冒充无损。
+- WebP 转换必须 `lossless=True, exact=True`。
+- AVIF 转换走 libavif 原生库（`avifenc --lossless`）；库缺失时 `available_targets()` 不含 avif，调用转换抛 `UnsupportedFormatError`。
+- JPEG 一定有损：`LOSSY_TARGETS` 标注它，跳过像素一致性校验，`FileResult.message` 必须写明「有损转换」；带 alpha 的图先合成到白底。
+- 跨格式转换时**不得原地覆盖原文件**（换了格式还覆盖等于丢掉原图）：`target_fmt` 与源格式不同且模式为 OVERWRITE / OVERWRITE_WITH_BACKUP 时，必须走 TO_DIRECTORY 并要求给出 `dst_dir`；没有 `dst_dir` 就返回 FAILED 并给出明确 message。
+- 「结果不比原文件小就保留原文件」规则**只适用于同格式优化**；跨格式转换不适用（用户明确要求转换，WebP 可能更大也必须写出）。
+- 转换时不做同格式优化，直接解码 → 目标编码，避免双重开销与语义混淆。
+
+---
