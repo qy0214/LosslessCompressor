@@ -126,7 +126,9 @@ def _prune_dist() -> None:
     """
     import shutil
 
-    internal = Path(SPECPATH).resolve() / "dist" / "LosslessCompressor" / "_internal"
+    # 用 PyInstaller 注入的 DISTPATH，兼容 --distpath 自定义输出目录
+    dist_root = Path(globals().get("DISTPATH") or (Path(SPECPATH) / "dist"))
+    internal = dist_root / "LosslessCompressor" / "_internal"
     pyside = internal / "PySide6"
     if not pyside.is_dir():
         raise SystemExit("构建失败：找不到 dist/_internal/PySide6 目录，无法执行裁剪")

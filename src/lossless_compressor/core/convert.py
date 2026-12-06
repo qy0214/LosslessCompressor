@@ -20,7 +20,7 @@ from PIL import Image, ImageSequence
 from . import metadata
 from .errors import EngineError, UnsupportedFormatError, VerificationFailedError
 from .isobmff import isobmff_bit_depth
-from .paths import find_tool
+from .paths import find_tool, run_hidden
 from .verify import verify_lossless
 
 # 支持的转换目标格式。
@@ -357,7 +357,7 @@ def _encode_avif(frames: list[Image.Image], meta: dict[str, bytes]) -> bytes:
         cmd = [exe, "--lossless", *metadata.avif_encoder_args(meta, tmp)]
         cmd += [str(src_path), str(out_path)]
         try:
-            result = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+            result = run_hidden(cmd, timeout=120)
         except subprocess.TimeoutExpired as exc:
             raise EngineError("AVIF 编码超时") from exc
         except OSError as exc:

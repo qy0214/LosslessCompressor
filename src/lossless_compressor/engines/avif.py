@@ -16,7 +16,7 @@ from PIL import Image
 from ..core import metadata
 from ..core.errors import EngineError, UnsupportedFormatError
 from ..core.isobmff import isobmff_bit_depth
-from ..core.paths import find_tool
+from ..core.paths import find_tool, run_hidden
 from ..core.verify import verify_lossless
 from .base import Engine, EngineResult
 
@@ -88,7 +88,7 @@ def optimize_avif(data: bytes, level: int = 2) -> bytes:
             cmd += ["--speed", "8"]
         cmd += [str(src_path), str(out_path)]
         try:
-            result = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+            result = run_hidden(cmd, timeout=120)
         except subprocess.TimeoutExpired as exc:
             raise EngineError("AVIF 编码超时") from exc
         except OSError as exc:

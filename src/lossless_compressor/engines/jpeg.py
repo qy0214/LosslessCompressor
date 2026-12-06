@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..core import metadata
 from ..core.errors import EngineError
-from ..core.paths import find_tool
+from ..core.paths import find_tool, run_hidden
 from ..core.verify import assert_lossless
 from .base import Engine, EngineResult
 
@@ -35,7 +35,7 @@ def _run_jpegtran(data: bytes, copy_all: bool) -> bytes | None:
             cmd += ["-copy", "all"]
         cmd += ["-optimize", "-progressive", "-outfile", str(out_path), str(src_path)]
         try:
-            result = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
+            result = run_hidden(cmd, timeout=120)
         except (subprocess.TimeoutExpired, OSError):
             return None
         # jpegtran 失败时可能仍返回 0，必须检查输出文件是否存在且非空

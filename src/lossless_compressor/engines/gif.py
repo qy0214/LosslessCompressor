@@ -9,7 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 from ..core.errors import EngineError
-from ..core.paths import find_tool
+from ..core.paths import find_tool, run_hidden
 from ..core.verify import assert_lossless
 from .base import Engine, EngineResult
 
@@ -32,11 +32,8 @@ def _optimize_with_gifsicle(data: bytes, level: int) -> bytes | None:
         # level 1=只改文件头 2=合并相同帧 3=额外裁剪每帧
         opt = "-O1" if level <= 1 else "-O2"
         try:
-            result = subprocess.run(
-                [exe, opt, str(src_path), "-o", str(out_path)],
-                capture_output=True,
-                timeout=120,
-                check=False,
+            result = run_hidden(
+                [exe, opt, str(src_path), "-o", str(out_path)], timeout=120
             )
         except subprocess.TimeoutExpired:
             return None
