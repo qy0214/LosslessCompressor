@@ -78,6 +78,7 @@ class _Task(QRunnable):
         lock: threading.Semaphore,
         batch: _Batch,
         target_fmt: str | None = None,
+        root=None,
     ) -> None:
         super().__init__()
         self.index = index
@@ -87,6 +88,7 @@ class _Task(QRunnable):
         self.backup_dir = backup_dir
         self.level = level
         self.target_fmt = target_fmt
+        self.root = root
         self._emit = emit
         self._lock = lock
         self._batch = batch
@@ -114,18 +116,14 @@ class _Task(QRunnable):
             if self._batch.is_canceled():
                 return None
             try:
-                # 只有确实要转换格式时才传 target_fmt，
-                # 避免改变同格式优化路径的调用形状
-                extra = {}
-                if self.target_fmt:
-                    extra["target_fmt"] = self.target_fmt
                 return process_file(
                     self.path,
                     self.mode,
                     dst_dir=self.dst_dir,
                     backup_dir=self.backup_dir,
                     level=self.level,
-                    **extra,
+                    target_fmt=self.target_fmt,
+                    root=self.root,
                 )
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
@@ -203,7 +201,11 @@ class CompressWorker(QObject):
         level: int = 2,
         target_fmt: str | None = None,
     ) -> None:
-        """提交一批任务。items 为 (行号, 路径) 列表。
+        """提交一批任务。
+
+        items 的元素支持两种形状：
+            (行号, 路径)          —— root=None，输出到目录时平铺
+            (行号, 路径, 根目录)  —— root 用于保留输出时的相对目录结构
 
         新批次会取代旧批次：旧批次 drain 时静默结算，
         不会污染新批次的 file_done / progress。
@@ -218,7 +220,10 @@ class CompressWorker(QObject):
             self._drain(batch)
             return
 
-        for index, path in items:
+        for item in items:
+            index, path = item[0], item[1]
+            # root 是按文件的：不同文件可能来自不同的导入根目录
+            root = item[2] if len(item) > 2 else None
             task = _Task(
                 index,
                 path,
@@ -230,6 +235,7 @@ class CompressWorker(QObject):
                 self._png_lock,
                 batch,
                 target_fmt,
+                root,
             )
             self._pool.start(task)
 

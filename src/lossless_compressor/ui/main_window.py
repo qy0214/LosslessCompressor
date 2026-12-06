@@ -1,6 +1,7 @@
 """主窗口：文件列表、输出策略、进度统计与压缩前后对比。"""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -22,8 +23,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.convert import available_targets
-from ..core.detect import FORMAT_EXTENSIONS, detect_format
-from ..core.output import OutputMode
+from ..core.detect import detect_format
+from ..core.output import OutputMode, plan_output
 from ..core.pipeline import status
 from .preview import ComparisonWidget
 from .table import FileTableModel, ItemRow, human_size
@@ -67,6 +68,9 @@ class MainWindow(QMainWindow):
 
         self._dst_dir: Path | None = None
         self._known_paths: set[str] = set()
+        # 文件绝对路径 -> 导入根目录（直接添加的单个文件为 None）。
+        # 根目录用于输出到新目录时保留相对目录结构，避免同名文件互相覆盖。
+        self._roots: dict[str, Path | None] = {}
         # 行号 -> 该行实际使用的输出上下文（模式/目录/目标格式）。
         # 记录下来，预览时才能反映“当时是怎么处理的”，而不是当前界面上的设置。
         self._jobs: dict[int, tuple[OutputMode, Path | None, str | None]] = {}
@@ -170,8 +174,15 @@ class MainWindow(QMainWindow):
 
     # -- 提示（可被测试覆写） ---------------------------------------------
     def _warn(self, text: str) -> None:
-        """阻塞式提示。测试里替换本方法以避免弹窗。"""
-        QMessageBox.warning(self, "提示", text)
+        """给出明确提示。
+
+        刻意不阻塞：模态对话框会把事件循环和自动化脚本一起挂死。
+        这里用非模态消息框，用户看得见提示，程序也不会卡住。
+        测试里可以直接替换本方法来断言提示内容。
+        """
+        box = QMessageBox(QMessageBox.Icon.Warning, "提示", text, QMessageBox.StandardButton.Ok, self)
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
+        box.open()
 
     def _info(self, text: str) -> None:
         """非阻塞提示，落在状态栏。"""
@@ -183,21 +194,45 @@ class MainWindow(QMainWindow):
         for path in paths:
             path = Path(path)
             if path.is_dir():
-                for child in sorted(path.rglob("*")):
-                    if child.is_file():
-                        self._add_one(child)
+                self._add_tree(path)
             elif path.is_file():
-                self._add_one(path)
+                # 用户直接添加的单个文件没有根目录，输出到新目录时保持平铺
+                self._add_one(path, None)
 
-    def _add_one(self, path: Path) -> None:
-        # 同一个文件不重复入表（重复处理会二次改写同一文件）
+    def _add_tree(self, root: Path) -> None:
+        """递归导入目录，并记住根目录。
+
+        备份目录（名字以 _backup 开头）一律跳过：备份副本不是待处理的新输入，
+        否则会被再次处理并污染目录结构。
+        """
+        if root.name.startswith(BACKUP_DIR_NAME):
+            self._info(f"已跳过备份目录：{root}")
+            return
+        for dirpath, dirnames, filenames in os.walk(root):
+            # 就地剪枝：备份目录整棵子树都不进入
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(BACKUP_DIR_NAME))
+            for name in sorted(filenames):
+                child = Path(dirpath) / name
+                if child.is_file():
+                    self._add_one(child, root)
+
+    def _path_key(self, path: Path) -> str:
         try:
-            key = str(path.resolve())
+            return str(path.resolve())
         except OSError:
-            key = str(path)
+            return str(path)
+
+    def _root_for(self, row: ItemRow) -> Path | None:
+        """该文件当初是从哪个根目录导入的。"""
+        return self._roots.get(self._path_key(row.path))
+
+    def _add_one(self, path: Path, root: Path | None) -> None:
+        # 同一个文件不重复入表（重复处理会二次改写同一文件）
+        key = self._path_key(path)
         if key in self._known_paths:
             return
         self._known_paths.add(key)
+        self._roots[key] = root
 
         fmt = detect_format(path)
         try:
@@ -219,6 +254,7 @@ class MainWindow(QMainWindow):
     def clear_list(self) -> None:
         self.model.removeRows(0, self.model.rowCount())
         self._known_paths.clear()
+        self._roots.clear()
         self._jobs.clear()
         self.progress.setRange(0, 0)
         self.progress.setValue(0)
@@ -274,23 +310,25 @@ class MainWindow(QMainWindow):
             row = self.model.row_at(index)
             if row is None or row.status != STATUS_PENDING:
                 continue
-            items.append((index, row.path))
+            # root 逐条带上：不同文件可能来自不同的导入根目录
+            items.append((index, row.path, self._root_for(row)))
 
         mode = self._output_mode()
         target = self._target_fmt()
         dst_dir = self._dst_dir_path()
 
+        # 先看有没有活可干，再看参数是否合法
+        if not items:
+            self._warn("没有待处理的文件")
+            return
         if target is not None and mode is not OutputMode.TO_DIRECTORY:
             self._warn("格式转换不能覆盖原文件，请选择输出到新目录")
             return
         if mode is OutputMode.TO_DIRECTORY and dst_dir is None:
             self._warn("请先选择输出目录")
             return
-        if not items:
-            self._info("没有待处理的文件")
-            return
 
-        for index, _path in items:
+        for index, _path, _root in items:
             self._jobs[index] = (mode, dst_dir, target)
 
         self.act_start.setEnabled(False)
@@ -364,29 +402,56 @@ class MainWindow(QMainWindow):
         )
 
     # -- 对比预览 ---------------------------------------------------------
-    def _output_path(self, index: int, row: ItemRow) -> Path:
-        """结果文件应该落在哪里（按处理时使用的上下文判断）。"""
-        mode, dst_dir, target_fmt = self._jobs.get(
+    def _job_context(self, index: int) -> tuple[OutputMode, Path | None, str | None]:
+        """该行处理时使用的 (模式, 输出目录, 目标格式)。"""
+        return self._jobs.get(
             index, (self._output_mode(), self._dst_dir_path(), self._target_fmt())
         )
-        if mode is OutputMode.TO_DIRECTORY and dst_dir is not None:
-            target = dst_dir / row.path.name
-            if target_fmt:
-                ext = FORMAT_EXTENSIONS.get(target_fmt)
-                if ext:
-                    target = target.with_suffix(ext)
-            return target
-        return row.path
+
+    def _output_path(self, index: int, row: ItemRow) -> Path:
+        """结果文件应该落在哪里。
+
+        直接复用 core.output.plan_output，保证预览路径与实际写盘路径完全一致
+        （包含保留相对目录结构与目标格式扩展名替换）。
+        """
+        mode, dst_dir, target_fmt = self._job_context(index)
+        try:
+            return plan_output(
+                row.path, dst_dir, mode,
+                backup_dir=None,
+                root=self._root_for(row),
+                target_fmt=target_fmt,
+            )
+        except Exception:
+            return row.path
+
+    @staticmethod
+    def _source_was_overwritten(row: ItemRow, mode: OutputMode, target_fmt: str | None) -> bool:
+        """这一行是否真的把结果写回了源文件（可测判据）。
+
+        - 输出到新目录：源文件一定没被改写；
+        - 状态不是 ok：没有走到写盘，原图完好；
+        - 同格式优化：只有结果严格小于原文件才会写盘（saved > 0），
+          否则「无压缩空间」直接返回，不落盘；
+        - 格式转换：跨格式时管道强制走「输出到目录」，源文件不会被改写；
+          只有同格式的显式转换才会原地写盘。
+        """
+        if mode is OutputMode.TO_DIRECTORY:
+            return False
+        if row.status != status.OK:
+            return False
+        if target_fmt:
+            return target_fmt == (row.fmt or "").strip().lower()
+        return row.saved > 0
 
     def _preview_data(self, index: int, row: ItemRow) -> tuple[bytes | None, bytes | None, str]:
         """返回 (结果图字节, 原图字节, 提示文字)。"""
+        mode, _dst_dir, target_fmt = self._job_context(index)
         processed = row.status not in ("", STATUS_PENDING)
 
         if not processed:
             original = row.path.read_bytes() if row.path.is_file() else None
             return None, original, ""
-
-        mode = self._jobs.get(index, (self._output_mode(), None, None))[0]
 
         produced = None
         out_path = self._output_path(index, row)
@@ -397,11 +462,16 @@ class MainWindow(QMainWindow):
 
         backup = row.path.parent / BACKUP_DIR_NAME / row.path.name
         if backup.is_file() and backup.stat().st_size > 0:
-            original = backup.read_bytes()
+            # 备份模式：备份文件就是原图
+            return produced, backup.read_bytes(), ""
+
+        if not self._source_was_overwritten(row, mode, target_fmt):
+            # 源文件没有被改写（处理失败 / 不支持 / 无压缩空间 / 输出到新目录），
+            # 它仍然是原图，可以拿来对比
+            original = row.path.read_bytes() if row.path.is_file() else None
             return produced, original, ""
-        if mode is OutputMode.TO_DIRECTORY and row.path.is_file():
-            # 输出到新目录：源文件未被改动，仍是原图
-            return produced, row.path.read_bytes(), ""
+
+        # 确实覆盖了原图且没有备份
         return produced, None, "原图已被覆盖，无备份可对比"
 
     def _build_preview_dialog(self, index: int, row: ItemRow) -> tuple[QDialog, ComparisonWidget]:

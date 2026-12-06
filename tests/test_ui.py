@@ -222,7 +222,10 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
     real_process_file = worker_mod.process_file
     gate = threading.Event()
 
-    def fake_process_file(path, mode, dst_dir=None, backup_dir=None, level=2, write=True):
+    def fake_process_file(
+        path, mode, dst_dir=None, backup_dir=None, level=2, write=True,
+        target_fmt=None, root=None,
+    ):
         calls.append(Path(path))
         if Path(path).name.startswith("blocker"):
             # 占住工作线程，让后续批次的任务只能排队
@@ -243,6 +246,8 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
             backup_dir=backup_dir,
             level=level,
             write=write,
+            target_fmt=target_fmt,
+            root=root,
         )
 
     monkeypatch.setattr(worker_mod, "process_file", fake_process_file)
@@ -289,11 +294,14 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
 # 第 15 任务：主窗口与前后对比预览
 # ---------------------------------------------------------------------------
 
-def _pump(ms: int = 400) -> None:
+def _pump(ms: int = 400, until=None) -> None:
     """继续驱动事件循环。
 
     QSignalSpy 在信号发出的线程里就记下了信号，而窗口槽函数是队列连接，
     必须在主线程里再泵一遍事件，队列中的槽才会真正执行完。
+
+    until 不为 None 时泵到条件成立为止（最多 ms 毫秒），
+    避免固定时长在慢机上产生假阴性。
     """
     import time
 
@@ -301,10 +309,23 @@ def _pump(ms: int = 400) -> None:
 
     app = QApplication.instance()
     deadline = time.monotonic() + ms / 1000.0
-    while time.monotonic() < deadline:
+    while True:
         if app is not None:
             app.processEvents()
+        if until is not None and until():
+            return
+        if time.monotonic() >= deadline:
+            return
         time.sleep(0.005)
+
+
+def _pump_row(win, index: int, ms: int = 4000) -> None:
+    """泵事件直到该行不再是「待处理」。"""
+    def done() -> bool:
+        row = win.model.row_at(index)
+        return row is not None and row.status != "待处理"
+
+    _pump(ms, until=done)
 
 
 def _write_png_bytes(path: Path, variant: int = 0, size=(64, 64)) -> bytes:
@@ -362,7 +383,7 @@ def test_main_window_marks_non_image_and_never_touches_it(qapp, tmp_path):
     fin = _spy(win.worker.finished)
     win.start()
     assert _wait_for(fin, 10000), "finished 未在超时内发出"
-    _pump()
+    _pump_row(win, 1)
     assert note.read_bytes() == before_hash
     assert note.stat().st_mtime_ns == before_mtime
     assert win.model.row_at(0).status == status.SKIPPED_NOT_IMAGE
@@ -385,7 +406,7 @@ def test_main_window_backup_mode_end_to_end(qapp, tmp_path):
     fin = _spy(win.worker.finished)
     win.start()
     assert _wait_for(fin, 20000), "finished 未在超时内发出"
-    _pump()
+    _pump_row(win, 0)
 
     row = win.model.row_at(0)
     assert row.status == status.OK, row.message
@@ -434,7 +455,7 @@ def test_main_window_converts_to_webp_into_output_directory(qapp, tmp_path):
     fin = _spy(win.worker.finished)
     win.start()
     assert _wait_for(fin, 20000), "finished 未在超时内发出"
-    _pump()
+    _pump_row(win, 0)
 
     row = win.model.row_at(0)
     assert row.status == status.OK, row.message
@@ -465,7 +486,7 @@ def test_main_window_preview_shows_real_original_and_result(qapp, tmp_path):
     fin = _spy(win.worker.finished)
     win.start()
     assert _wait_for(fin, 20000), "finished 未在超时内发出"
-    _pump()
+    _pump_row(win, 0)
 
     row = win.model.row_at(0)
     assert row.status == status.OK, row.message
@@ -594,3 +615,197 @@ def test_app_main_is_callable(qapp, monkeypatch):
 
     monkeypatch.setattr(QApplication, "exec", lambda self: 0)
     assert app_mod.main() == 0
+
+
+# ---------------------------------------------------------------------------
+# 修复轮次 1：评审问题回归测试
+# ---------------------------------------------------------------------------
+
+def test_main_window_output_directory_keeps_relative_structure(qapp, tmp_path):
+    """Critical-1 回归：输出到新目录必须保留原目录结构。
+
+    不同子目录下的同名文件不能写到同一个目标（会互相覆盖，导致数据丢失），
+    也不能因为共用同一个 .tmp 名而并发互撞。
+    """
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.ui.main_window import MainWindow
+
+    root = tmp_path / "root"
+    (root / "a").mkdir(parents=True)
+    (root / "b").mkdir(parents=True)
+    src_a = root / "a" / "same.png"
+    src_b = root / "b" / "same.png"
+    data_a = _write_png_bytes(src_a, variant=0, size=(128, 128))
+    data_b = _write_png_bytes(src_b, variant=3, size=(128, 128))
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    win = MainWindow()
+    win.add_paths([root])
+    assert win.model.rowCount() == 2
+    win.mode_combo.setCurrentIndex(1)  # 输出到新目录
+    win.set_output_dir(out_dir)
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    for i in range(2):
+        row = win.model.row_at(i)
+        assert row.status == status.OK, row.message
+
+    # 两个输出各在各的子目录里，没有被压平到同一个文件
+    out_a = out_dir / "a" / "same.png"
+    out_b = out_dir / "b" / "same.png"
+    assert out_a.is_file(), "缺少 out/a/same.png"
+    assert out_b.is_file(), "缺少 out/b/same.png"
+    assert out_a.stat().st_size > 0
+    assert out_b.stat().st_size > 0
+
+    check_a = verify_lossless(data_a, out_a.read_bytes())
+    assert check_a.identical, check_a.reason
+    check_b = verify_lossless(data_b, out_b.read_bytes())
+    assert check_b.identical, check_b.reason
+
+    # 源文件本身未被改动
+    assert src_a.read_bytes() == data_a
+    assert src_b.read_bytes() == data_b
+
+    # 预览路径必须与实际写盘路径一致
+    row_a = win.model.row_at(0)
+    row_b = win.model.row_at(1)
+    assert win._output_path(0, row_a) == out_a
+    assert win._output_path(1, row_b) == out_b
+
+    win.close()
+
+
+def test_main_window_preview_keeps_original_when_row_not_written(qapp, tmp_path):
+    """Important-1 回归：备份模式下处理失败/不支持的行，原图仍在源路径。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    svg = tmp_path / "vector.svg"
+    svg.write_bytes(
+        b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" '
+        b'width="4" height="4"></svg>\n'
+    )
+    before = svg.read_bytes()
+
+    win = MainWindow()
+    win.add_paths([svg])
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 10000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    row = win.model.row_at(0)
+    assert row.status in (status.UNSUPPORTED, status.FAILED), row.status
+    assert svg.read_bytes() == before, "未写盘的行不应改动源文件"
+
+    produced, original, note = win._preview_data(0, row)
+    assert original == before, "未写盘的行应能取到原图"
+    assert note == "", note
+
+    win.close()
+
+
+def test_main_window_preview_keeps_original_in_to_directory_mode(qapp, tmp_path):
+    """Important-1 回归：输出到新目录时源文件未被改写，仍是原图。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    original_bytes = _write_png_bytes(src, size=(128, 128))
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+
+    win = MainWindow()
+    win.add_paths([src])
+    win.mode_combo.setCurrentIndex(1)  # 输出到新目录
+    win.set_output_dir(out_dir)
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    row = win.model.row_at(0)
+    assert row.status == status.OK, row.message
+
+    produced, original, note = win._preview_data(0, row)
+    assert original == original_bytes
+    assert note == "", note
+    assert produced == (out_dir / "a.png").read_bytes()
+
+    win.close()
+
+
+def test_main_window_preview_reports_overwritten_in_overwrite_mode(qapp, tmp_path):
+    """Important-1 回归：覆盖模式且真的写了盘时，才提示原图已被覆盖。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src, size=(128, 128))
+
+    win = MainWindow()
+    win.add_paths([src])
+    win.mode_combo.setCurrentIndex(0)  # 覆盖原文件
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    row = win.model.row_at(0)
+    assert row.status == status.OK, row.message
+    assert row.saved > 0, "该样本应可压缩，才能触发覆盖写盘"
+
+    produced, original, note = win._preview_data(0, row)
+    assert original is None
+    assert "原图已被覆盖" in note
+
+    win.close()
+
+
+def test_main_window_skips_backup_directories_on_reimport(qapp, tmp_path):
+    """Important-2 回归：递归导入不得把 _backup 里的备份副本当成新输入。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    root = tmp_path / "root"
+    root.mkdir()
+    src = root / "p.png"
+    _write_png_bytes(src, size=(128, 128))
+
+    win = MainWindow()
+    win.add_paths([root])
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+    assert (root / "_backup" / "p.png").is_file(), "备份文件未生成"
+
+    win2 = MainWindow()
+    win2.add_paths([root])
+    paths = [win2.model.row_at(i).path for i in range(win2.model.rowCount())]
+    assert win2.model.rowCount() == 1, [str(p) for p in paths]
+    assert all("_backup" not in p.parts for p in paths), [str(p) for p in paths]
+
+    win.close()
+    win2.close()
+
+
+def test_main_window_reports_no_pending_before_missing_directory(qapp, tmp_path):
+    """M1 回归：空列表时应先提示「没有待处理的文件」，而不是输出目录问题。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    win = MainWindow()
+    warnings = []
+    win._warn = lambda text: warnings.append(text)
+    win.mode_combo.setCurrentIndex(1)  # 输出到新目录，但未指定目录
+
+    win.start()
+
+    assert warnings == ["没有待处理的文件"]
+
+    win.close()

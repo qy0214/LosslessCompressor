@@ -42,6 +42,7 @@ def _convert_file(
     backup_dir,
     write: bool,
     target_fmt: str,
+    root=None,
 ) -> FileResult:
     """格式转换路径：解码 -> 目标编码 -> 落盘。"""
     target = (target_fmt or "").strip().lower()
@@ -75,7 +76,10 @@ def _convert_file(
     lossy = target in LOSSY_TARGETS
     if write:
         try:
-            apply_output(path, produced, dst_dir, effective_mode, backup_dir, target_fmt=target)
+            apply_output(
+                path, produced, dst_dir, effective_mode, backup_dir,
+                root=root, target_fmt=target,
+            )
         except Exception as exc:
             return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, f"写入失败: {exc}")
 
@@ -96,10 +100,14 @@ def process_file(
     level: int = 2,
     write: bool = True,
     target_fmt: str | None = None,
+    root=None,
 ) -> FileResult:
     """处理单个文件。任何失败都不得损坏原文件。
 
     target_fmt 为空时走同格式无损优化；非空时走格式转换（不做同格式优化）。
+
+    root 非空时，输出到目录的模式会保留 src 相对 root 的目录结构，
+    避免不同子目录下的同名文件写到同一目标造成互相覆盖。
     """
     path = Path(path)
     fmt = detect_format(path)
@@ -112,7 +120,7 @@ def process_file(
 
     if target_fmt:
         return _convert_file(
-            path, fmt, original, original_size, mode, dst_dir, backup_dir, write, target_fmt
+            path, fmt, original, original_size, mode, dst_dir, backup_dir, write, target_fmt, root
         )
 
     engine = get_engine(fmt)
@@ -133,6 +141,6 @@ def process_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.OK, "无压缩空间")
 
     if write:
-        apply_output(path, produced, dst_dir, mode, backup_dir)
+        apply_output(path, produced, dst_dir, mode, backup_dir, root=root)
 
     return FileResult(path, fmt, original_size, len(produced), original_size - len(produced), status.OK, "")

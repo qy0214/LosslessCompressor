@@ -9,7 +9,7 @@ from __future__ import annotations
 import io
 
 from PIL import Image, ImageDraw
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QLabel, QSlider, QVBoxLayout, QWidget
 
@@ -50,8 +50,6 @@ def images_identical(left: Image.Image, right: Image.Image) -> bool:
 
 class ComparisonWidget(QWidget):
     """左右滑块对比原图与压缩结果。"""
-
-    changed = Signal(float)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -96,7 +94,6 @@ class ComparisonWidget(QWidget):
 
     def _on_slider(self, value: int) -> None:
         self._render()
-        self.changed.emit(value / 100.0)
 
     def _render(self) -> None:
         if self._original is None and self._produced is None:
