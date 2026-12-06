@@ -1,0 +1,6 @@
+# 开发与打包期依赖（不随绿色版分发）
+-r requirements.txt
+
+pyinstaller==6.22.3
+pytest==9.2.0
+pytest-cov==7.1.0

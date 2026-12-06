@@ -241,7 +241,7 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
 
     def fake_process_file(
         path, mode, dst_dir=None, backup_dir=None, level=2, write=True,
-        target_fmt=None, root=None, quality=90,
+        target_fmt=None, root=None, quality=90, fmt=None,
     ):
         calls.append(Path(path))
         if Path(path).name.startswith("blocker"):
@@ -266,6 +266,7 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
             target_fmt=target_fmt,
             root=root,
             quality=quality,
+            fmt=fmt,
         )
 
     monkeypatch.setattr(worker_mod, "process_file", fake_process_file)

@@ -48,7 +48,32 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "pytest", "numpy", "PIL.ImageQt"],
+    # 体积裁剪：只保留本程序真正用到的 Qt 模块与第三方包。
+    # PySide6.QtNetwork / QtSvg 全仓零引用（图片解码由 Pillow 负责，
+    # 预览是手动构造 QImage，不走 Qt 的图片插件），排除后省约 3.2MB。
+    excludes=[
+        "tkinter",
+        "matplotlib",
+        "pytest",
+        "numpy",
+        "PIL.ImageQt",
+        "PySide6.QtNetwork",
+        "PySide6.QtQml",
+        "PySide6.QtQuick",
+        "PySide6.QtQuickWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebChannel",
+        "PySide6.QtSvg",
+        "PySide6.QtSvgWidgets",
+        "PySide6.Qt3DCore",
+        "PySide6.QtMultimedia",
+        "PySide6.QtCharts",
+        "PySide6.QtDataVisualization",
+        "PySide6.QtTest",
+        "PySide6.QtPrintSupport",
+        "PySide6.QtDesigner",
+    ],
     noarchive=False,
     optimize=1,
 )
@@ -82,3 +107,48 @@ coll = COLLECT(
     upx_exclude=[],
     name="LosslessCompressor",
 )
+
+
+# ---------------------------------------------------------------------------
+# 构建后裁剪：删掉运行时用不到的资源，直接减小分发目录体积。
+# ---------------------------------------------------------------------------
+def _prune_dist() -> None:
+    """删除分发目录里用不到的 Qt 资源。
+
+    - translations：99 份 Qt 界面翻译，本程序界面文案全部硬编码中文，
+      只保留简体中文与英文，其余 ~6.7MB 全部删除；
+    - imageformats：Qt 的图片格式插件，本程序所有图片解码都走 Pillow，
+      Qt 只接收我们手工构造的 QImage，这 2.3MB 全部用不到；
+    - tls / networkinformation：与被排除的 QtNetwork 配套的 TLS 插件。
+
+    opengl32sw.dll（19.7MB 软件 OpenGL 兜底）与 platforms 目录**保留**：
+    它们是无显卡 / 远程桌面环境下程序能启动的保障，体积换不来可用性。
+    """
+    import shutil
+
+    internal = Path(SPECPATH).resolve() / "dist" / "LosslessCompressor" / "_internal"
+    pyside = internal / "PySide6"
+    if not pyside.is_dir():
+        raise SystemExit("构建失败：找不到 dist/_internal/PySide6 目录，无法执行裁剪")
+
+    # 只保留中英文翻译
+    translations = pyside / "translations"
+    if translations.is_dir():
+        keep = {"zh_CN.qm", "zh_TW.qm", "en.qm"}
+        for item in translations.glob("*.qm"):
+            if item.name not in keep:
+                item.unlink()
+
+    # Qt 图片插件：解码全部由 Pillow 负责
+    imageformats = pyside / "plugins" / "imageformats"
+    if imageformats.is_dir():
+        shutil.rmtree(imageformats)
+
+    # TLS 插件：QtNetwork 已排除
+    for name in ("tls", "networkinformation"):
+        target = pyside / "plugins" / name
+        if target.is_dir():
+            shutil.rmtree(target)
+
+
+_prune_dist()

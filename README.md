@@ -128,17 +128,22 @@ ICC 决定颜色**。丢掉它们，用户看到的就是「照片方向反了 /
 - Windows 10 / 11 x64
 - 无需安装 Python（绿色版自带运行时）
 - 整个 `dist/LosslessCompressor` 目录一起分发，**不要只拷 exe**
+- 分发目录约 **142 MB**（已裁掉未使用的 Qt 网络 / SVG 模块、
+  多语言翻译文件与 Qt 图片插件；图片解码全部由 Pillow 负责）
 
 ## 从源码运行
 
 ```powershell
-# 1. 依赖（国内镜像）
+# 1. 运行时依赖（国内镜像）
 pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 
-# 2. 以可编辑模式安装本项目
+# 2. 仅开发/打包时需要（pytest、pyinstaller 等）
+pip install -r requirements-dev.txt -i https://mirrors.aliyun.com/pypi/simple/
+
+# 3. 以可编辑模式安装本项目
 pip install -e . --no-deps --no-build-isolation
 
-# 3. 运行
+# 4. 运行
 python -m lossless_compressor.app
 ```
 

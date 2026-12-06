@@ -117,6 +117,7 @@ def process_file(
     target_fmt: str | None = None,
     root=None,
     quality: int = 90,
+    fmt: str | None = None,
 ) -> FileResult:
     """处理单个文件。任何失败都不得损坏原文件。
 
@@ -124,9 +125,12 @@ def process_file(
 
     root 非空时，输出到目录的模式会保留 src 相对 root 的目录结构，
     避免不同子目录下的同名文件写到同一目标造成互相覆盖。
+
+    fmt 非空时直接复用调用方已探测到的格式，不再重复读文件头；
+    调用方必须保证它就是该文件当前的真实格式（导入时的探测结果）。
     """
     path = Path(path)
-    fmt = detect_format(path)
+    fmt = fmt or detect_format(path)
     if fmt is None:
         size = path.stat().st_size
         return FileResult(path, "", size, size, 0, status.SKIPPED_NOT_IMAGE, "已跳过（非图片）")

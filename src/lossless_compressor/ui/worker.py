@@ -36,6 +36,17 @@ def png_semaphore() -> int:
     return max(1, _cpu_count() // 4)
 
 
+# 超过这个大小视为「大文件」。处理单个大文件时内存占用与文件体积成正比
+# （读入的字节 + 解码后的像素 + 产物副本可能同时存在），
+# 8 个线程同时处理超大 TIFF/PSD 会把内存打满。
+LARGE_FILE_BYTES = 64 * 1024 * 1024
+
+
+def large_file_semaphore() -> int:
+    """大文件任务的并发上限：大文件内存占用大，必须串行化处理。"""
+    return 1
+
+
 class _Batch:
     """一批任务的独立状态。
 
@@ -77,6 +88,7 @@ class _Task(QRunnable):
         emit,
         lock: threading.Semaphore,
         batch: _Batch,
+        large_lock: threading.Semaphore | None = None,
         target_fmt: str | None = None,
         root=None,
         fmt: str = "",
@@ -95,6 +107,7 @@ class _Task(QRunnable):
         self.quality = quality
         self._emit = emit
         self._lock = lock
+        self._large_lock = large_lock
         self._batch = batch
 
     def run(self) -> None:
@@ -118,6 +131,13 @@ class _Task(QRunnable):
         fmt = self.fmt or detect_format(self.path) or ""
         needs_png_lock = fmt == "png" and self.target_fmt is None
         acquired = self._lock.acquire() if needs_png_lock else False
+
+        # 超大文件单独限流：内存占用随文件体积线性增长，
+        # 多个大文件并发会把内存打满（表现为系统变慢甚至进程被杀）。
+        large_acquired = False
+        if self._large_lock is not None and self._size() > LARGE_FILE_BYTES:
+            self._large_lock.acquire()
+            large_acquired = True
         try:
             if self._batch.is_canceled():
                 return None
@@ -131,10 +151,13 @@ class _Task(QRunnable):
                     target_fmt=self.target_fmt,
                     root=self.root,
                     quality=self.quality,
+                    fmt=fmt,
                 )
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
         finally:
+            if large_acquired and self._large_lock is not None:
+                self._large_lock.release()
             if acquired:
                 self._lock.release()
 
@@ -184,6 +207,7 @@ class CompressWorker(QObject):
         self._pool.setMaxThreadCount(worker_threads())
         self._state_lock = threading.Lock()
         self._png_lock = threading.Semaphore(png_semaphore())
+        self._large_lock = threading.Semaphore(large_file_semaphore())
         self._batch_seq = 0
         self._current: _Batch | None = None
 
@@ -244,6 +268,7 @@ class CompressWorker(QObject):
                 self._on_file_done,
                 self._png_lock,
                 batch,
+                self._large_lock,
                 target_fmt,
                 root,
                 fmt,
