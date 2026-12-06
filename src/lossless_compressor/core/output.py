@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+from .detect import FORMAT_EXTENSIONS
 from .errors import LosslessCompressorError
 
 
@@ -15,23 +16,34 @@ class OutputMode(enum.Enum):
     OVERWRITE_WITH_BACKUP = "overwrite_with_backup"
 
 
-def plan_output(src, dst_dir, mode, backup_dir=None, root=None) -> Path:
+def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
     """计算输出目标路径。
 
     TO_DIRECTORY 模式下，若给出 root（用户导入的根目录），
     则保留 src 相对 root 的目录结构。
+
+    target_fmt 非空时，结果文件的扩展名换成目标格式对应的扩展名
+    （扩展名只用于输出命名提示，格式判定仍然只认魔数）。
     """
     if mode in (OutputMode.OVERWRITE, OutputMode.OVERWRITE_WITH_BACKUP):
-        return src
-    if dst_dir is None:
+        target = Path(src)
+    elif dst_dir is None:
         raise LosslessCompressorError("输出目录未指定")
-    if root is not None:
+    elif root is not None:
         try:
             rel = Path(src).resolve().relative_to(Path(root).resolve())
         except ValueError:
             rel = Path(Path(src).name)
-        return Path(dst_dir) / rel
-    return Path(dst_dir) / Path(src).name
+        target = Path(dst_dir) / rel
+    else:
+        target = Path(dst_dir) / Path(src).name
+
+    if target_fmt:
+        ext = FORMAT_EXTENSIONS.get(target_fmt)
+        if ext is None:
+            raise LosslessCompressorError(f"未知的目标格式: {target_fmt}")
+        target = target.with_suffix(ext)
+    return target
 
 
 def write_atomic(target: Path, data: bytes) -> None:
@@ -51,9 +63,9 @@ def write_atomic(target: Path, data: bytes) -> None:
         raise
 
 
-def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None) -> Path:
+def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
     """按策略写入结果，返回最终文件路径。"""
-    target = plan_output(src, dst_dir, mode, backup_dir, root)
+    target = plan_output(src, dst_dir, mode, backup_dir, root, target_fmt)
     if mode is OutputMode.OVERWRITE_WITH_BACKUP:
         if backup_dir is None:
             backup_dir = Path(src).parent / "_backup"
