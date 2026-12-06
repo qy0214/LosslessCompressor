@@ -1,6 +1,11 @@
 # 无损图片压缩大师 Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
+
+> **进度状态（2026-12-07 核对）：** Task 1–19 已全部实现并通过验收
+> （138 个测试通过、2 个按设计跳过；端到端自检通过；打包产物自检退出码 0）。
+> 下方 checkbox 已按实际执行情况勾选。状态与证据以
+> [`docs/progress/STATUS.md`](../../progress/STATUS.md) 为唯一权威索引。
 
 **Goal:** 构建一个 Windows 桌面工具，批量对所有主流图片格式做像素级无损压缩，并用魔数嗅探保证只处理真图片。
 
@@ -93,7 +98,7 @@ LosslessCompressor/
 **Interfaces:**
 - Produces: 可导入的包 `lossless_compressor`；pytest 能从 `src/` 收集测试；`.venv` 内含全部依赖。
 
-- [ ] **Step 1: 创建虚拟环境并安装依赖（必须用阿里云镜像）**
+- [x] **Step 1: 创建虚拟环境并安装依赖（必须用阿里云镜像）**
 
 ```powershell
 cd D:\软件\图片压缩大师\LosslessCompressor
@@ -107,7 +112,7 @@ python -m venv .venv
 
 Expected: 末行输出 `Successfully installed ...`，且不出现 `ReadTimeoutError`。若出现该错误说明漏了 `-i` 镜像参数，pip 会直连 pypi.org 超时。
 
-- [ ] **Step 2: 写 `requirements.txt`**
+- [x] **Step 2: 写 `requirements.txt`**
 
 ```text
 PySide6-Essentials==6.12.1
@@ -120,7 +125,7 @@ pytest==9.2.0
 pytest-cov==7.1.0
 ```
 
-- [ ] **Step 3: 写 `pyproject.toml`**
+- [x] **Step 3: 写 `pyproject.toml`**
 
 ```toml
 [build-system]
@@ -149,7 +154,7 @@ pythonpath = ["src"]
 addopts = "-q --cov=lossless_compressor --cov-report=term-missing"
 ```
 
-- [ ] **Step 4: 写 `.gitignore`**
+- [x] **Step 4: 写 `.gitignore`**
 
 ```text
 .venv/
@@ -167,7 +172,7 @@ vendor/*.zip
 vendor/SHA256SUMS
 ```
 
-- [ ] **Step 5: 创建包目录与空 `__init__.py`**
+- [x] **Step 5: 创建包目录与空 `__init__.py`**
 
 ```powershell
 cd D:\软件\图片压缩大师\LosslessCompressor
@@ -177,7 +182,7 @@ foreach ($d in 'src/lossless_compressor','src/lossless_compressor/core','src/los
 }
 ```
 
-- [ ] **Step 6: 写 `tests/conftest.py`**
+- [x] **Step 6: 写 `tests/conftest.py`**
 
 ```python
 """pytest 全局配置。"""
@@ -189,7 +194,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 ```
 
-- [ ] **Step 7: 运行 pytest 确认环境可用**
+- [x] **Step 7: 运行 pytest 确认环境可用**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest --collect-only -q --no-cov
@@ -197,7 +202,7 @@ if str(SRC) not in sys.path:
 
 Expected: 输出 `no tests ran`，退出码 5。这是 pytest 的正常提示，不是错误。
 
-- [ ] **Step 8: 初始化 Git 仓库并提交**
+- [x] **Step 8: 初始化 Git 仓库并提交**
 
 ```powershell
 cd D:\软件\图片压缩大师\LosslessCompressor
@@ -221,7 +226,7 @@ git commit -m "chore: scaffold project with pinned dependencies"
   - `detect.FORMAT_EXTENSIONS: dict[str, str]` — 格式名到默认扩展名的映射。
   - `detect.IMAGE_FORMATS: frozenset[str]` — 所有可识别格式名。
 
-- [ ] **Step 1: 写 `tests/fixtures/__init__.py` 工厂**
+- [x] **Step 1: 写 `tests/fixtures/__init__.py` 工厂**
 
 ```python
 """构造测试用图片字节的工厂。"""
@@ -284,7 +289,7 @@ def make_animated_gif(frames: int = 3, size: tuple[int, int] = (16, 16)) -> byte
     return buf.getvalue()
 ```
 
-- [ ] **Step 2: 写 `tests/test_detect.py` 的失败测试**
+- [x] **Step 2: 写 `tests/test_detect.py` 的失败测试**
 
 ```python
 from pathlib import Path
@@ -343,7 +348,7 @@ def test_empty_file_is_not_an_image(tmp_path: Path):
     assert detect_format(path) is None
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_detect.py -v --no-cov
@@ -351,7 +356,7 @@ def test_empty_file_is_not_an_image(tmp_path: Path):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.core.detect'`。
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/core/detect.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/core/detect.py`**
 
 """通过文件魔数判定图片格式。扩展名不参与判定。"""
 from __future__ import annotations
@@ -432,7 +437,7 @@ def detect_format(path: Path | str) -> str | None:
     return None
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_detect.py -v --no-cov
@@ -440,7 +445,7 @@ def detect_format(path: Path | str) -> str | None:
 
 Expected: 11 个用例全部 PASS（7 个格式参数化 + 4 个拒绝用例）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/lossless_compressor/core/detect.py tests/fixtures tests/test_detect.py
@@ -474,7 +479,7 @@ git commit -m "feat: add magic-byte format detection"
   因此比对前必须先 `_coalesce()`：合并连续像素相同的帧并累加时长，再逐帧比对像素与时长；
   判定依据是合并后的「有效帧数」。
 
-- [ ] **Step 1: 写 `src/lossless_compressor/core/errors.py`**
+- [x] **Step 1: 写 `src/lossless_compressor/core/errors.py`**
 
 ```python
 """项目内异常定义。"""
@@ -500,7 +505,7 @@ class UnsupportedFormatError(LosslessCompressorError):
     """该格式没有可用的无损优化路径。"""
 ```
 
-- [ ] **Step 2: 写 `tests/test_verify.py` 的失败测试**
+- [x] **Step 2: 写 `tests/test_verify.py` 的失败测试**
 
 ```python
 from tests.fixtures import encode, make_animated_gif, make_image
@@ -552,7 +557,7 @@ def test_animated_gif_frame_count_matters():
     assert result.frame_count == 3
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_verify.py -v --no-cov
@@ -560,7 +565,7 @@ def test_animated_gif_frame_count_matters():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.core.verify'`。
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/core/verify.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/core/verify.py`**
 
 """像素一致性校验：确保输出与输入解码后逐字节相同。"""
 from __future__ import annotations
@@ -665,7 +670,7 @@ def assert_lossless(original: bytes, produced: bytes, fmt: str | None = None) ->
     return result
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_verify.py -v --no-cov
@@ -673,7 +678,7 @@ def assert_lossless(original: bytes, produced: bytes, fmt: str | None = None) ->
 
 Expected: 5 个用例全部 PASS。特别确认 `test_rgba_alpha_channel_is_compared` 通过（alpha 通道参与比对）。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/lossless_compressor/core/errors.py src/lossless_compressor/core/verify.py tests/test_verify.py
@@ -698,7 +703,7 @@ git commit -m "feat: add pixel-identity verification core"
 但在 **pip 安装后**（site-packages）会指向 `site-packages`，导致找不到 vendor 里的二进制。
 打包成 exe 后路径又完全不同。必须用一个同时适配三种场景的解析器。
 
-- [ ] **Step 1: 实现 `src/lossless_compressor/core/paths.py`**
+- [x] **Step 1: 实现 `src/lossless_compressor/core/paths.py`**
 
 ```python
 """路径解析：定位 vendor 目录，兼容源码运行、pip 安装与 PyInstaller 打包。"""
@@ -741,7 +746,7 @@ def find_tool(name: str) -> str | None:
     return None
 ```
 
-- [ ] **Step 2: 写测试**
+- [x] **Step 2: 写测试**
 
 在 `tests/test_paths.py` 中：
 
@@ -761,7 +766,7 @@ def test_find_tool_returns_none_for_unknown():
     assert find_tool("definitely-not-a-real-tool-xyz") is None
 ```
 
-- [ ] **Step 3: 运行测试**
+- [x] **Step 3: 运行测试**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_paths.py -v --no-cov
@@ -769,7 +774,7 @@ def test_find_tool_returns_none_for_unknown():
 
 Expected: 2 个用例全部 PASS。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add src/lossless_compressor/core/paths.py tests/test_paths.py
@@ -792,7 +797,7 @@ git commit -m "feat: add vendor path resolution across dev/install/bundle modes"
   - `engines.base.register(engine: Engine) -> None` — 注册引擎。
   - `engines.base.DEFAULT_LEVELS: dict[str, int]` — 各格式默认压缩级别。
 
-- [ ] **Step 1: 写 `src/lossless_compressor/engines/base.py`**
+- [x] **Step 1: 写 `src/lossless_compressor/engines/base.py`**
 
 ```python
 """引擎抽象与注册表。"""
@@ -852,7 +857,7 @@ def get_engine(fmt: str) -> Engine | None:
     return _REGISTRY.get(fmt)
 ```
 
-- [ ] **Step 2: 写 `src/lossless_compressor/engines/__init__.py`**
+- [x] **Step 2: 写 `src/lossless_compressor/engines/__init__.py`**
 
 ```python
 """引擎包。对外暴露注册表入口。"""
@@ -862,7 +867,7 @@ from .base import DEFAULT_LEVELS, Engine, EngineResult, get_engine, register
 __all__ = ["DEFAULT_LEVELS", "Engine", "EngineResult", "get_engine", "register"]
 ```
 
-- [ ] **Step 3: 验证导入无误**
+- [x] **Step 3: 验证导入无误**
 
 ```powershell
 .\.venv\Scripts\python.exe -c "from lossless_compressor.engines import get_engine, Engine; print('engines ok')"
@@ -870,7 +875,7 @@ __all__ = ["DEFAULT_LEVELS", "Engine", "EngineResult", "get_engine", "register"]
 
 Expected: 输出 `engines ok`，无异常。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add src/lossless_compressor/engines/base.py src/lossless_compressor/engines/__init__.py
@@ -895,7 +900,7 @@ git commit -m "feat: add engine abstraction and registry"
 - `oxipng.optimize_from_memory(data, level=N)` 的 level 有效范围 1-6。
 - Zopfli 通过 `oxipng.Deflaters.zopfli(iterations)` 传入，实测 15 次迭代比 libdeflater 慢 150 倍，仅多省约 2.5%，因此只用于最高档。
 
-- [ ] **Step 1: 写 `tests/test_engines.py` 的 PNG 部分（先失败）**
+- [x] **Step 1: 写 `tests/test_engines.py` 的 PNG 部分（先失败）**
 
 ```python
 import pytest
@@ -929,7 +934,7 @@ def test_png_already_optimized_is_not_corrupted():
     assert len(twice) <= len(once)
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov
@@ -937,7 +942,7 @@ def test_png_already_optimized_is_not_corrupted():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.engines.png'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/engines/png.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/engines/png.py`**
 
 ```python
 """PNG 无损优化：基于 oxipng（pyoxipng 轮子）。"""
@@ -977,7 +982,7 @@ class PngEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov
@@ -985,7 +990,7 @@ class PngEngine(Engine):
 
 Expected: 3 个用例全部 PASS。
 
-- [ ] **Step 5: 注册引擎**
+- [x] **Step 5: 注册引擎**
 
 在 `src/lossless_compressor/engines/__init__.py` 末尾追加：
 
@@ -1020,7 +1025,7 @@ register(AvifEngine())
 __all__ = ["DEFAULT_LEVELS", "Engine", "EngineResult", "get_engine", "register"]
 ```
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/lossless_compressor/engines/png.py src/lossless_compressor/engines/__init__.py tests/test_engines.py
@@ -1050,7 +1055,7 @@ git commit -m "feat: add lossless PNG engine backed by oxipng"
 - **禁止**用 Pillow 做渐进式重编码：`save(progressive=True)` 会重建量化表，**像素不一致**（`quality="keep"` 也不例外），属于有损操作。
 - 引擎内部用 `assert_lossless` 强制兜底，任何异常都会抛 `VerificationFailedError` 而不产出结果。
 
-- [ ] **Step 1: 在 `tests/test_engines.py` 追加 JPEG 测试（先失败）**
+- [x] **Step 1: 在 `tests/test_engines.py` 追加 JPEG 测试（先失败）**
 
 ```python
 def test_jpeg_optimization_is_lossless():
@@ -1070,7 +1075,7 @@ def test_jpeg_optimization_reduces_size():
     assert len(out) < len(src)
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k jpeg
@@ -1078,7 +1083,7 @@ def test_jpeg_optimization_reduces_size():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.engines.jpeg'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/engines/jpeg.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/engines/jpeg.py`**
 
 ```python
 """JPEG 无损优化：优先 libjpeg-turbo jpegtran，回退 mozjpeg wheel。"""
@@ -1173,7 +1178,7 @@ class JpegEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k jpeg
@@ -1181,7 +1186,7 @@ class JpegEngine(Engine):
 
 Expected: 2 个用例全部 PASS。若 `test_jpeg_optimization_is_lossless` 失败，说明 `mlo.optimize` 在该输入上改变了像素——此时引擎会抛 `VerificationFailedError`，应保留原文件而非放宽校验。
 
-- [ ] **Step 5: 注册引擎并提交**
+- [x] **Step 5: 注册引擎并提交**
 
 在 `src/lossless_compressor/engines/__init__.py` 末尾追加：
 
@@ -1218,7 +1223,7 @@ git commit -m "feat: add lossless JPEG engine with progressive re-encode"
 - WebP **必须** `lossless=True, exact=True`。不加 `exact=True` 时 libwebp 会清零透明像素下的 RGB，像素不一致。
 - 测试用的多帧 GIF 工厂必须使用**共享的全局调色板**（`quantize(palette=palette_img)`）。若每帧独立量化，所有帧会退化成同一张图，Pillow 会合并重复帧导致帧数变少。
 
-- [ ] **Step 1: 在 `tests/test_engines.py` 追加 GIF/WebP 测试（先失败）**
+- [x] **Step 1: 在 `tests/test_engines.py` 追加 GIF/WebP 测试（先失败）**
 
 ```python
 def test_gif_optimization_is_lossless():
@@ -1261,7 +1266,7 @@ def test_webp_transparent_pixel_rgb_is_preserved():
     assert verify_lossless(src, out).identical is True
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k "gif or webp"
@@ -1269,7 +1274,7 @@ def test_webp_transparent_pixel_rgb_is_preserved():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.engines.gif'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/engines/gif.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/engines/gif.py`**
 
 ```python
 """GIF 无损优化：优先 gifsicle（正确处理多帧动画），回退 Pillow。"""
@@ -1394,7 +1399,7 @@ class GifEngine(Engine):
         out = optimize_gif(data, level=level)
         return EngineResult(data=out, saved=len(data) - len(out))```
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/engines/webp.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/engines/webp.py`**
 
 ```python
 """WebP 无损优化：必须 lossless=True + exact=True。"""
@@ -1449,7 +1454,7 @@ class WebpEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k "gif or webp"
@@ -1459,7 +1464,7 @@ Expected: 4 个用例全部 PASS。
 
 若 `test_webp_transparent_pixel_rgb_is_preserved` 失败，说明 `exact=True` 未生效——检查是否误用了 `exact=False`，或 Pillow 版本低于 9.0（该版本起才支持 exact 参数）。
 
-- [ ] **Step 6: 注册引擎并提交**
+- [x] **Step 6: 注册引擎并提交**
 
 在 `src/lossless_compressor/engines/__init__.py` 末尾追加：
 
@@ -1493,7 +1498,7 @@ git commit -m "feat: add lossless GIF and WebP engines"
 **策略:** 这些格式多数本身未压缩或压缩率低，BMP 尤其如此。
 无损优化的实质是「重新编码以消除冗余」。
 
-- [ ] **Step 1: 在 `tests/test_engines.py` 追加测试（先失败）**
+- [x] **Step 1: 在 `tests/test_engines.py` 追加测试（先失败）**
 
 ```python
 @pytest.mark.parametrize("fmt", ["BMP", "TIFF"])
@@ -1506,7 +1511,7 @@ def test_raster_optimization_is_lossless(fmt: str):
     assert verify_lossless(src, out).identical is True
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k raster
@@ -1514,7 +1519,7 @@ def test_raster_optimization_is_lossless(fmt: str):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.engines.raster'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/engines/raster.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/engines/raster.py`**
 
 ```python
 """BMP / TIFF / PSD / ICO 的无损重编码。"""
@@ -1572,7 +1577,7 @@ class RasterEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k raster
@@ -1585,7 +1590,7 @@ Expected: 2 个用例全部 PASS。
 正确做法是：`raster.py` 对 BMP 只做「重编码 + 校验」（通常无收益），
 真正的 BMP -> PNG 转换由 Task 11 的格式转换功能显式处理，用户选择后才执行。
 
-- [ ] **Step 5: 注册引擎并提交**
+- [x] **Step 5: 注册引擎并提交**
 
 在 `src/lossless_compressor/engines/__init__.py` 末尾追加：
 
@@ -1626,7 +1631,7 @@ git commit -m "feat: add lossless raster engine for BMP/TIFF/PSD/ICO"
 - **GitHub Release 直连在本机超时**，需由 `scripts/fetch_vendor.py` 预先下载并校验哈希。
 - libavif 缺失时，AVIF 引擎必须**禁用**并抛 `UnsupportedFormatError`，绝不产出有损文件冒充无损。
 
-- [ ] **Step 1: 在 `tests/test_engines.py` 追加测试（先失败）**
+- [x] **Step 1: 在 `tests/test_engines.py` 追加测试（先失败）**
 
 ```python
 def test_avif_engine_reports_availability():
@@ -1646,7 +1651,7 @@ def test_avif_without_native_lib_raises_unsupported():
         optimize_avif(b"\x00\x00\x00\x20ftypavif", level=2)
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k avif
@@ -1654,7 +1659,7 @@ def test_avif_without_native_lib_raises_unsupported():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.engines.avif'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/engines/avif.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/engines/avif.py`**
 
 ```python
 """AVIF 引擎：需要 libavif 原生库，缺失时禁用而非降级为有损。"""
@@ -1736,7 +1741,7 @@ class AvifEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/engines/heif.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/engines/heif.py`**
 
 ```python
 """HEIF / HEIC 引擎：pillow-heif 负责解码。"""
@@ -1793,7 +1798,7 @@ class HeifEngine(Engine):
         return EngineResult(data=out, saved=len(data) - len(out))
 ```
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_engines.py -v --no-cov -k "avif or heif"
@@ -1801,7 +1806,7 @@ class HeifEngine(Engine):
 
 Expected: 2 个用例全部 PASS（或 1 PASS + 1 SKIP，若本机已装 libavif）。
 
-- [ ] **Step 6: 注册引擎并提交**
+- [x] **Step 6: 注册引擎并提交**
 
 在 `src/lossless_compressor/engines/__init__.py` 末尾追加：
 
@@ -1838,7 +1843,7 @@ git commit -m "feat: add HEIF engine and AVIF engine with native-lib fallback"
 - 覆盖前必须校验目标可写。
 - 备份模式下原文件先复制到 `_backup/` 再替换。
 
-- [ ] **Step 1: 写 `tests/test_output.py` 的失败测试**
+- [x] **Step 1: 写 `tests/test_output.py` 的失败测试**
 
 ```python
 from pathlib import Path
@@ -1910,7 +1915,7 @@ def test_apply_output_to_directory_keeps_source(tmp_path: Path):
     assert result.read_bytes() == b"new"
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_output.py -v --no-cov
@@ -1918,7 +1923,7 @@ def test_apply_output_to_directory_keeps_source(tmp_path: Path):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.core.output'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/core/output.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/core/output.py`**
 
 ```python
 """输出策略：覆盖 / 输出到目录 / 覆盖并备份。写入使用原子重命名。"""
@@ -1988,7 +1993,7 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None) -> Path:
     return target
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_output.py -v --no-cov
@@ -1996,7 +2001,7 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None) -> Path:
 
 Expected: 6 个用例全部 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```powershell
 git add src/lossless_compressor/core/output.py tests/test_output.py
@@ -2031,7 +2036,7 @@ git commit -m "feat: add output strategies with atomic writes"
 - **引擎调用成功与否不能只看退出码。** jpegtran 在某些输入上会返回 0 但不产出文件。
   判定标准必须是「输出存在且非空」。
 
-- [ ] **Step 1: 写 `tests/test_pipeline.py` 的失败测试**
+- [x] **Step 1: 写 `tests/test_pipeline.py` 的失败测试**
 
 ```python
 from pathlib import Path
@@ -2067,7 +2072,7 @@ def test_fake_png_extension_is_skipped(tmp_path: Path):
     assert src.read_bytes() == b"not an image at all" * 10
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_pipeline.py -v --no-cov
@@ -2075,7 +2080,7 @@ def test_fake_png_extension_is_skipped(tmp_path: Path):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.core.pipeline'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/core/pipeline.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/core/pipeline.py`**
 
 ```python
 """编排：探测 -> 优化 -> 校验 -> 落盘。"""
@@ -2194,7 +2199,7 @@ def process_file(
     )
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_pipeline.py -v --no-cov
@@ -2202,7 +2207,7 @@ def process_file(
 
 Expected: 3 个用例全部 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```powershell
 git add src/lossless_compressor/core/pipeline.py tests/test_pipeline.py
@@ -2232,7 +2237,7 @@ git commit -m "feat: add processing pipeline with verify-before-write"
 - PNG 任务需限流为 `max(1, CPU逻辑核数 // 4)`，因 oxipng 内部已多线程，会过度订阅。
 - 跨线程通信必须用 Signal（实测 `QThread` + `moveToThread` 需配合事件循环才能收到信号）。
 
-- [ ] **Step 1: 写 `src/lossless_compressor/ui/table.py`**
+- [x] **Step 1: 写 `src/lossless_compressor/ui/table.py`**
 
 ```python
 """文件表格模型。"""
@@ -2337,7 +2342,7 @@ class FileTableModel(QAbstractTableModel):
         return True
 ```
 
-- [ ] **Step 2: 写 `tests/test_ui.py` 的失败测试**
+- [x] **Step 2: 写 `tests/test_ui.py` 的失败测试**
 
 ```python
 import os
@@ -2376,7 +2381,7 @@ def test_model_add_and_update_row(qapp):
     assert model.data(model.index(0, COL_SAVED)) == "600 B  (60.0%)"
 ```
 
-- [ ] **Step 3: 运行测试确认失败**
+- [x] **Step 3: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov
@@ -2384,11 +2389,11 @@ def test_model_add_and_update_row(qapp):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.ui.table'`。
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/ui/table.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/ui/table.py`**
 
 （使用 Step 1 的完整代码）
 
-- [ ] **Step 5: 运行测试确认通过**
+- [x] **Step 5: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov
@@ -2396,7 +2401,7 @@ Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compr
 
 Expected: 3 个用例全部 PASS。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```powershell
 git add src/lossless_compressor/ui/table.py tests/test_ui.py
@@ -2422,7 +2427,7 @@ git commit -m "feat: add file table model with size formatting"
 - 其他格式可用满线程数 = `min(8, CPU逻辑核数 - 1)`。
 - 跨线程只通过 Signal 通信（实测 QThread 信号需事件循环驱动）。
 
-- [ ] **Step 1: 在 `tests/test_ui.py` 追加测试（先失败）**
+- [x] **Step 1: 在 `tests/test_ui.py` 追加测试（先失败）**
 
 ```python
 def test_worker_thread_counts_are_sane():
@@ -2433,7 +2438,7 @@ def test_worker_thread_counts_are_sane():
     assert png_semaphore() <= worker_threads()
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov -k worker
@@ -2441,7 +2446,7 @@ def test_worker_thread_counts_are_sane():
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.ui.worker'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/ui/worker.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/ui/worker.py`**
 
 ```python
 """后台任务执行器：QThreadPool + QRunnable。"""
@@ -2557,7 +2562,7 @@ class CompressWorker(QObject):
             self.finished.emit()
 ```
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov
@@ -2565,7 +2570,7 @@ class CompressWorker(QObject):
 
 Expected: 全部 PASS。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```powershell
 git add src/lossless_compressor/ui/worker.py tests/test_ui.py
@@ -2595,7 +2600,7 @@ git commit -m "feat: add background worker with PNG concurrency limit"
 - 拖拽文件与文件夹到窗口。
 - 双击行打开对比预览窗。
 
-- [ ] **Step 1: 在 `tests/test_ui.py` 追加测试（先失败）**
+- [x] **Step 1: 在 `tests/test_ui.py` 追加测试（先失败）**
 
 ```python
 def test_main_window_adds_paths(qapp, tmp_path):
@@ -2609,7 +2614,7 @@ def test_main_window_adds_paths(qapp, tmp_path):
     win.close()
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov -k main_window
@@ -2617,7 +2622,7 @@ def test_main_window_adds_paths(qapp, tmp_path):
 
 Expected: FAIL，错误为 `ModuleNotFoundError: No module named 'lossless_compressor.ui.main_window'`。
 
-- [ ] **Step 3: 实现 `src/lossless_compressor/ui/preview.py`**
+- [x] **Step 3: 实现 `src/lossless_compressor/ui/preview.py`**
 
 ```python
 """压缩前后对比预览。"""
@@ -2708,7 +2713,7 @@ class ComparisonWidget(QWidget):
             self.caption.setText("");
 ```
 
-- [ ] **Step 4: 实现 `src/lossless_compressor/ui/main_window.py`**
+- [x] **Step 4: 实现 `src/lossless_compressor/ui/main_window.py`**
 
 ```python
 """主窗口。"""
@@ -2893,7 +2898,7 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction();
 ```
 
-- [ ] **Step 5: 实现 `src/lossless_compressor/app.py`**
+- [x] **Step 5: 实现 `src/lossless_compressor/app.py`**
 
 ```python
 """程序入口。"""
@@ -2918,7 +2923,7 @@ if __name__ == "__main__":
     raise SystemExit(main());
 ```
 
-- [ ] **Step 6: 运行测试确认通过**
+- [x] **Step 6: 运行测试确认通过**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_ui.py -v --no-cov
@@ -2926,7 +2931,7 @@ if __name__ == "__main__":
 
 Expected: 全部 PASS。
 
-- [ ] **Step 7: 手动启动验证**
+- [x] **Step 7: 手动启动验证**
 
 ```powershell
 .\.venv\Scripts\python.exe -m lossless_compressor.app
@@ -2934,7 +2939,7 @@ Expected: 全部 PASS。
 
 Expected: 窗口弹出，标题为「无损图片压缩大师」。拖入几张图片，点「开始压缩」，观察进度条与表格状态。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```powershell
 git add src/lossless_compressor/ui/main_window.py src/lossless_compressor/ui/preview.py src/lossless_compressor/app.py tests/test_ui.py
@@ -2958,7 +2963,7 @@ git commit -m "feat: add main window with drag-drop, progress and comparison pre
 - 因此本脚本内置**多源重试 + 长时间超时**，并支持从本地缓存目录读取已下载的包。
 - 下载后必须校验 SHA-256，校验不过则拒绝解压。
 
-- [ ] **Step 1: 写 `vendor/SHA256SUMS`**
+- [x] **Step 1: 写 `vendor/SHA256SUMS`**
 
 ```text
 # libavif v1.4.2 windows-artifacts.zip
@@ -2980,7 +2985,7 @@ Get-FileHash vendor\cache\windows-artifacts.zip -Algorithm SHA256 | Format-List
 
 把输出的哈希填入 `vendor/SHA256SUMS`，替换 `PUT_HASH_HERE`。
 
-- [ ] **Step 2: 写 `scripts/fetch_vendor.py`**
+- [x] **Step 2: 写 `scripts/fetch_vendor.py`**
 
 ```python
 """下载并校验 vendor 外部二进制。"""
@@ -3093,7 +3098,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 3: 运行下载脚本**
+- [x] **Step 3: 运行下载脚本**
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\fetch_vendor.py
@@ -3103,7 +3108,7 @@ Expected: 输出 `已释放 vendor\avifenc.exe` 与 `全部完成`。
 
 **若网络超时:** 从 libavif 的 v1.4.2 发布页手动下载 windows-artifacts.zip 放入 `vendor\cache\`，再运行本脚本即可（脚本会优先使用缓存）。
 
-- [ ] **Step 4: 验证 avifenc 可用**
+- [x] **Step 4: 验证 avifenc 可用**
 
 ```powershell
 .\vendor\avifenc.exe --version
@@ -3111,7 +3116,7 @@ Expected: 输出 `已释放 vendor\avifenc.exe` 与 `全部完成`。
 
 Expected: 输出 libavif 版本号。若报「无法执行」需检查 VC++ 运行库。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```powershell
 git add scripts/fetch_vendor.py vendor/SHA256SUMS
@@ -3148,7 +3153,7 @@ git commit -m "build: add vendor dependency fetcher with hash verification"
 
 直接复用可省去全部网络下载——本机 GitHub Release 直连会超时。
 
-- [ ] **Step 1: 写 `scripts/collect_vendor.py`**
+- [x] **Step 1: 写 `scripts/collect_vendor.py`**
 
 ```python
 """从本机已安装的工具链复制引擎二进制到 vendor/engines/。"""
@@ -3214,7 +3219,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 2: 运行复制脚本**
+- [x] **Step 2: 运行复制脚本**
 
 ```powershell
 cd D:\软件\图片压缩大师\LosslessCompressor
@@ -3223,7 +3228,7 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 
 Expected: 四个二进制全部复制成功，输出 `全部完成`，并生成 `vendor\SHA256SUMS`。
 
-- [ ] **Step 3: 验证各引擎可执行**
+- [x] **Step 3: 验证各引擎可执行**
 
 ```powershell
 & .\vendor\engines\jpegtran.exe -version
@@ -3234,7 +3239,7 @@ Expected: 四个二进制全部复制成功，输出 `全部完成`，并生成 
 
 Expected: 四个都输出版本号，无「无法执行」错误。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add scripts/collect_vendor.py vendor/SHA256SUMS
@@ -3262,7 +3267,7 @@ git commit -m "build: collect prebuilt lossless engine binaries from local toolc
 - 必须 `--noconsole`，否则双击会闪出命令行黑窗。
 - vendor 目录需用 `--add-data` 一并打包。
 
-- [ ] **Step 1: 写 `build.spec`**
+- [x] **Step 1: 写 `build.spec`**
 
 ```python
 # -*- mode: python ; coding: utf-8 -*-
@@ -3315,7 +3320,7 @@ coll = COLLECT(
 )
 ```
 
-- [ ] **Step 2: 写 `scripts/e2e_check.py`**
+- [x] **Step 2: 写 `scripts/e2e_check.py`**
 
 ```python
 """端到端自检：混合目录批量处理，断言非图片未被触碰。"""
@@ -3393,7 +3398,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-- [ ] **Step 3: 运行端到端自检**
+- [x] **Step 3: 运行端到端自检**
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\e2e_check.py
@@ -3401,7 +3406,7 @@ if __name__ == "__main__":
 
 Expected: 输出 `端到端自检通过`。
 
-- [ ] **Step 4: 运行全部测试**
+- [x] **Step 4: 运行全部测试**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
@@ -3409,7 +3414,7 @@ Expected: 输出 `端到端自检通过`。
 
 Expected: 全部 PASS。
 
-- [ ] **Step 5: 打包**
+- [x] **Step 5: 打包**
 
 ```powershell
 cd D:\软件\图片压缩大师\LosslessCompressor
@@ -3418,7 +3423,7 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 
 Expected: 生成 `dist\LosslessCompressor\LosslessCompressor.exe`。
 
-- [ ] **Step 6: 验证打包产物**
+- [x] **Step 6: 验证打包产物**
 
 ```powershell
 Get-ChildItem dist\LosslessCompressor -Recurse | Measure-Object Length -Sum | ForEach-Object { [math]::Round($_.Sum / 1MB, 1) }
@@ -3427,7 +3432,7 @@ Get-ChildItem dist\LosslessCompressor -Recurse | Measure-Object Length -Sum | Fo
 
 Expected: 体积小于 250MB；窗口正常弹出，无命令行黑窗。
 
-- [ ] **Step 7: 写 `README.md`**
+- [x] **Step 7: 写 `README.md`**
 
 ```markdown
 # 无损图片压缩大师
@@ -3466,7 +3471,7 @@ Windows 桌面工具，批量对图片做**像素级无损**压缩。
 | libavif (avifenc) | Apache-2.0 | AVIF 真无损 |
 ```
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```powershell
 git add build.spec scripts/e2e_check.py README.md
