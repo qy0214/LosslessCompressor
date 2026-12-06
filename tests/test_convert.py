@@ -43,6 +43,32 @@ def _make_16bit_gray_png() -> bytes:
     return buf.getvalue()
 
 
+def _make_16bit_rgb_png() -> bytes:
+    """16 位深 RGB PNG。Pillow 解码时会把它截断成 8 位（精度在解码阶段就丢了）。"""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        body = kind + payload
+        return (
+            struct.pack(">I", len(payload))
+            + body
+            + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+        )
+
+    width, height = 2, 1
+    raw = b""
+    for x in range(width):
+        raw += b"\x00" + struct.pack(">HHH", 1000 * x, 2000 * x, 3000 * x)
+    ihdr = struct.pack(">IIBBBBB", width, height, 16, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
 def _single_frame_gif_with_duration() -> bytes:
     """单帧、带时长的 GIF（静态 GIF 也带 duration，极常见）。"""
     buf = io.BytesIO()
@@ -157,6 +183,16 @@ def test_convert_16bit_png_to_png_keeps_16bit_values():
     decoded = Image.open(io.BytesIO(out))
     assert decoded.mode == "I;16"
     assert [decoded.getpixel((i, 0)) for i in range(4)] == [0, 300, 1000, 50000]
+
+
+def test_convert_16bit_rgb_png_is_rejected_for_every_target():
+    """解码阶段已截断精度的源图，不能被谎报成「像素级无损」。"""
+    src = _make_16bit_rgb_png()
+    for target in ("png", "webp", "jpeg"):
+        with pytest.raises(UnsupportedFormatError) as excinfo:
+            convert_bytes(src, "png", target)
+        message = str(excinfo.value)
+        assert "位深" in message or "精度" in message
 
 
 def test_single_frame_gif_to_png_succeeds_and_keeps_pixels():

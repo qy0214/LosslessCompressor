@@ -255,6 +255,14 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
     # 显式位深检查：8 位目标格式装不下 16 位及以上的源图，必须显式拒绝，
     # 不能依赖 Pillow 的 convert 行为（会把 16 位静默饱和成 8 位）。
     depth = _source_bit_depth(data, frames[0], src_fmt)
+    decoded_depth = _mode_bit_depth(frames[0])
+    if decoded_depth < depth:
+        # 解码阶段已经截断了精度（例如 Pillow 把 16 位 RGB PNG 解码成 8 位 RGB），
+        # 后续无论转什么格式都不可能无损，必须显式拒绝而不是谎报「像素级无损」。
+        raise UnsupportedFormatError(
+            f"源图位深为 {depth} 位，解码后只剩 {decoded_depth} 位（解码器已截断精度），"
+            "无法保证无损转换，已拒绝"
+        )
     if target in _EIGHT_BIT_TARGETS and depth > 8:
         if target in LOSSY_TARGETS:
             raise UnsupportedFormatError(
