@@ -17,6 +17,8 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 - **格式转换**：PNG、WebP、JPEG、AVIF。
 - **拖拽导入**，支持文件夹递归导入。
 - **PNG 任务并发**上限为 `max(1, CPU 逻辑核数 // 4)`，避免把机器压满。
+- JPEG 优先用 libjpeg-turbo `jpegtran`；mozjpeg 只是**可选**回退，
+  它缺席时不影响程序启动与 jpegtran 主路径。
 
 ## 支持的格式
 
@@ -31,22 +33,24 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | PSD | ✅ | — | Pillow |
 | ICO | ✅ | — | Pillow |
 | HEIC / HEIF | ✅ | — | `pillow-heif` |
-| AVIF | ⚠️ **当前分发包不含 `avifenc`，已禁用** | ⚠️ 同左 | libavif 原生库 |
+| AVIF | ✅（需 `vendor/engines/avifenc.exe`，缺失时禁用） | ✅ | libavif 原生库 |
 
 ### 关于 AVIF（重要）
 
 **AVIF 的真无损必须依赖 libavif 的原生工具 `avifenc`（`avifenc --lossless`）。**
 Pillow 自带的 AVIF 支持**没有**无损编码能力，用它只能产出有损文件。
 
-当前发布包**不包含** `avifenc`，因此：
-
-- UI 里的 AVIF 选项会自动**禁用**并标注「当前环境不可用」；
-- 程序**绝不会**用有损路径冒充无损输出 AVIF。
+- `vendor/engines/avifenc.exe` **存在** → UI 的 AVIF 选项启用，打包产物也会带上它；
+- **缺失** → UI 里的 AVIF 选项自动**禁用**并标注「当前环境不可用」，
+  程序**绝不会**用有损路径冒充无损输出 AVIF。
 
 获取 `avifenc` 的方式：
 
 1. 运行 `scripts/fetch_vendor.py` 下载并校验（需要能访问 libavif 发布页）；
 2. 或者手动把 `avifenc.exe` 放进 `vendor/engines/`，程序会自动发现并启用 AVIF。
+
+> `vendor/engines/*.exe` 不进版本库（见 `.gitignore`），首次使用需要执行下载脚本或手动放置。
+> 2026-12-06 的构建产物已包含 `avifenc.exe`（libavif 1.4.2），AVIF 无损路径可用。
 
 ## 「无损」的确切含义
 
@@ -120,6 +124,30 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 `dist/LosslessCompressor/_internal/vendor/engines/`，其中
 `jpeg62.dll` 与 `jpegtran.exe` 必须在同一目录。
 
+## 打包产物自检（验收用）
+
+打包产物内置**自检模式**：不开窗口，而是导入全部模块 → 离屏构造主窗口 →
+用 vendor 里的 `jpegtran` / `oxipng` **真的压缩一张图** → 校验产物存在且非空、
+解码后像素与原图逐字节一致 → 打印结果并以**退出码 0** 结束。
+
+```powershell
+$env:QT_QPA_PLATFORM='offscreen'
+$env:LOSSLESS_COMPRESSOR_SELFTEST='1'
+& 'dist\LosslessCompressor\LosslessCompressor.exe'
+Write-Output ("EXITCODE=" + $LASTEXITCODE)
+```
+
+可选环境变量：
+
+| 变量 | 作用 |
+|---|---|
+| `LOSSLESS_COMPRESSOR_SELFTEST=1` | 开启自检模式（不开窗口，成功时退出码 0） |
+| `LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>` | 自检输出同时追加到该文件 |
+| `LOSSLESS_COMPRESSOR_SELFTEST_OUT=<目录>` | 自检压缩产物落到该目录，便于外部核对 |
+
+判定标准：**退出码为 0**，且 **stderr 里没有 `Traceback` / `ModuleNotFoundError`**。
+> 只看「进程还活着」不算通过：崩溃时窗口模式会弹错误对话框，进程并不会退出。
+
 ## 自检
 
 ```powershell
@@ -139,9 +167,9 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 | PySide6-Essentials | LGPL-3.0 | 界面 |
 | Pillow | MIT-CMU | 编解码 |
 | pyoxipng (oxipng) | MIT | PNG 无损优化 |
-| mozjpeg-lossless-optimization | BSD-2 | JPEG 无损优化（回退路径） |
+| mozjpeg-lossless-optimization | BSD-2 | JPEG 无损优化（**可选**回退路径，缺失时只用 jpegtran 主路径） |
 | pillow-heif | MIT | HEIC/HEIF 解码 |
-| libavif (avifenc) | Apache-2.0 | AVIF 真无损（**当前分发包不含**） |
+| libavif (avifenc) | Apache-2.0 | AVIF 真无损（`vendor/engines/avifenc.exe`，缺失时禁用） |
 | PyInstaller | GPL-2.0-or-later（仅构建期使用，不随包分发） | 打包 |
 
 ### 随包分发的第三方二进制（`vendor/engines/`）
@@ -152,6 +180,7 @@ cd D:\软件\图片压缩大师\LosslessCompressor
 | oxipng（`oxipng.exe`） | MIT / Apache-2.0 | PNG 无损优化 |
 | gifsicle（`gifsicle.exe`） | **GPL-2.0-or-later** | GIF 无损优化 |
 | libwebp（`cwebp.exe`） | BSD-3-Clause | WebP 编码 |
+| libavif（`avifenc.exe`） | Apache-2.0 | AVIF 真无损（缺失时该格式禁用） |
 
 > ⚠️ **gifsicle 是 GPL-2.0-or-later**，随包分发会触发 GPL 的分发义务
 > （例如提供 gifsicle 对应源码与完整许可证文本）。
@@ -166,7 +195,7 @@ src/lossless_compressor/
   core/       探测 -> 优化/转换 -> 校验 -> 落盘 的流水线
   engines/    各格式的无损引擎
   ui/         PySide6 界面
-main.py       PyInstaller 打包入口（绝对导入）
+main.py       PyInstaller 打包入口（绝对导入）+ 自检模式
 build.spec    PyInstaller 配置
 scripts/      vendor 收集/下载脚本与端到端自检
 ```

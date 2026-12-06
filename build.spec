@@ -21,7 +21,20 @@ a = Analysis(
     pathex=[str(ROOT / "src")],
     binaries=[],
     datas=datas,
-    hiddenimports=["PIL._webp", "pillow_heif"],
+    hiddenimports=[
+        "PIL._webp",
+        "pillow_heif",
+        # mozjpeg-lossless-optimization（JPEG 无损优化的回退路径）依赖 cffi。
+        # PyInstaller 6.22 自带的 hooks 里没有 hook-cffi，cffi 的 C 扩展
+        # _cffi_backend 不会被自动收集，必须显式声明，
+        # 否则 exe 启动时 import mozjpeg_lossless_optimization 直接
+        # ModuleNotFoundError: No module named '_cffi_backend'。
+        "cffi",
+        "cffi.backend",
+        "_cffi_backend",
+        "mozjpeg_lossless_optimization",
+        "mozjpeg_lossless_optimization._mozjpeg_opti",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -1,17 +1,30 @@
-# -*- coding: utf-8 -*-
-r"""PyInstaller 打包入口。
+r"""PyInstaller 打包入口 + 自检模式。
 
 为什么不用 src/lossless_compressor/app.py：
 app.py 用的是相对导入（from .ui.main_window import MainWindow）。
 PyInstaller 以 __main__ 运行脚本时 __package__ 为空，相对导入会直接失败。
 本脚本改用绝对导入，模块仍由同一个包 lossless_compressor 提供。
 
-源码运行方式（不打包时）：
-    .\.venv\Scripts\python.exe main.py
+自检模式（给打包产物做可判定的验收用）：
+    set LOSSLESS_COMPRESSOR_SELFTEST=1
+    LosslessCompressor.exe
+此时不开窗口，而是：导入全部模块 -> 离屏构造主窗口 -> 用 vendor 里的
+jpegtran/oxipng 真的压缩一张图 -> 校验产物存在且非空且像素一致 ->
+打印结果并以退出码 0 结束。任何异常都以非 0 退出码 + stderr traceback 结束。
+
+可选环境变量：
+    LOSSLESS_COMPRESSOR_SELFTEST=1              开启自检模式
+    LOSSLESS_COMPRESSOR_SELFTEST_REPORT=<路径>  自检输出同时追加到该文件
+    LOSSLESS_COMPRESSOR_SELFTEST_OUT=<目录>    自检压缩产物落到该目录，便于外部核对
 """
 from __future__ import annotations
 
+import io
+import os
+import shutil
 import sys
+import tempfile
+import traceback
 from pathlib import Path
 
 # 未安装成包时也能从仓库根直接跑本脚本。
@@ -19,13 +32,183 @@ _SRC = Path(__file__).resolve().parent / "src"
 if _SRC.is_dir() and str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from PySide6.QtWidgets import QApplication
+SELFTEST_ENV = "LOSSLESS_COMPRESSOR_SELFTEST"
+REPORT_ENV = "LOSSLESS_COMPRESSOR_SELFTEST_REPORT"
+OUT_ENV = "LOSSLESS_COMPRESSOR_SELFTEST_OUT"
 
-from lossless_compressor.ui.main_window import MainWindow
+
+def _emit(line: str) -> None:
+    """输出一行。
+
+    窗口模式（console=False）下 sys.stdout 可能是 None，
+    所以先写报告文件（如果指定了），再尽力写 stdout。
+    """
+    text = line + "\n"
+    report = os.environ.get(REPORT_ENV)
+    if report:
+        try:
+            with open(report, "a", encoding="utf-8") as fh:
+                fh.write(text)
+        except OSError:
+            pass
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        stream.write(text)
+        stream.flush()
+    except Exception:
+        pass
+
+
+def _fail(reason: str) -> None:
+    """报告失败原因到 stdout 与 stderr。"""
+    _emit(f"[selftest] FAIL: {reason}")
+    try:
+        sys.stderr.write(f"[selftest] FAIL: {reason}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _pixels(data: bytes) -> bytes:
+    """解码成 RGBA 像素，用于逐字节一致性比对。"""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as img:
+        return img.convert("RGBA").tobytes()
+
+
+def _sample_image(size: int = 256):
+    """构造一张确定性图片（避免整块纯色压缩收益为 0）。"""
+    from PIL import Image
+
+    img = Image.new("RGB", (size, size))
+    px = img.load()
+    for y in range(size):
+        for x in range(size):
+            px[x, y] = ((x * 7) % 256, (y * 13) % 256, ((x + y) * 3) % 256)
+    return img
+
+
+def _selftest() -> int:
+    """自检：导入全部模块 -> 真实压缩 -> 打印结果。全部通过返回 0。"""
+    # 1) 导入全部模块（含 UI 与全部引擎），确认没有导入期崩溃
+    from lossless_compressor.core import paths
+    from lossless_compressor.core.output import OutputMode
+    from lossless_compressor.core.pipeline import process_file, status
+    from lossless_compressor.ui.main_window import MainWindow
+
+    _emit("[selftest] module import OK")
+
+    # 2) 离屏构造主窗口，确认 UI 能起来（自检不依赖显示器）
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+    window = MainWindow()
+    _emit("[selftest] MainWindow constructed OK")
+
+    # 3) vendor 定位：冻结运行时是 _MEIPASS/vendor/engines
+    vendor = paths.vendor_dir()
+    _emit(f"[selftest] vendor_dir = {vendor}")
+    jpegtran = paths.find_tool("jpegtran")
+    _emit(f"[selftest] jpegtran = {jpegtran}")
+    if jpegtran is None:
+        _fail("vendor 里找不到 jpegtran")
+        return 1
+
+    # 4) 真实压缩：JPEG 走 jpegtran，PNG 走 oxipng
+    tmp = Path(tempfile.mkdtemp(prefix="lc_selftest_"))
+    try:
+        img = _sample_image()
+
+        jpeg_buf = io.BytesIO()
+        img.save(jpeg_buf, "JPEG", quality=90)
+        jpeg_original = jpeg_buf.getvalue()
+        jpeg_path = tmp / "selftest.jpg"
+        jpeg_path.write_bytes(jpeg_original)
+
+        result = process_file(jpeg_path, OutputMode.OVERWRITE, level=4)
+        _emit(f"[selftest] jpeg status={result.status} saved={result.saved}")
+        if result.status != status.OK:
+            _fail(f"JPEG 压缩失败: {result.status} {result.message}")
+            return 1
+        produced = jpeg_path.read_bytes()
+        if not produced:
+            _fail("JPEG 压缩产物为空")
+            return 1
+        if _pixels(produced) != _pixels(jpeg_original):
+            _fail("JPEG 压缩后像素与原图不一致")
+            return 1
+        _emit(f"[selftest] jpeg output={jpeg_path} size={len(produced)} bytes original={len(jpeg_original)} bytes")
+
+        png_buf = io.BytesIO()
+        img.save(png_buf, "PNG", compress_level=0)
+        png_original = png_buf.getvalue()
+        png_path = tmp / "selftest.png"
+        png_path.write_bytes(png_original)
+
+        presult = process_file(png_path, OutputMode.OVERWRITE, level=4)
+        _emit(f"[selftest] png status={presult.status} saved={presult.saved}")
+        if presult.status != status.OK:
+            _fail(f"PNG 压缩失败: {presult.status} {presult.message}")
+            return 1
+        png_produced = png_path.read_bytes()
+        if not png_produced:
+            _fail("PNG 压缩产物为空")
+            return 1
+        if _pixels(png_produced) != _pixels(png_original):
+            _fail("PNG 压缩后像素与原图不一致")
+            return 1
+        _emit(f"[selftest] png output={png_path} size={len(png_produced)} bytes original={len(png_original)} bytes")
+
+        # 4b) mozjpeg 回退路径是否在打包产物里可用（依赖 cffi/_cffi_backend 被打包）
+        try:
+            import mozjpeg_lossless_optimization as mlo
+
+            mozjpeg_out = mlo.optimize(jpeg_original)
+            _emit(f"[selftest] mozjpeg fallback = OK size={len(mozjpeg_out)} bytes")
+        except Exception as exc:
+            # 非致命：jpegtran 是主路径，mozjpeg 只是回退
+            _emit(f"[selftest] mozjpeg fallback = UNAVAILABLE ({type(exc).__name__}: {exc})")
+
+        # 5) 把 JPEG 产物落到指定目录，便于外部核对产物存在且非空
+        out_dir = os.environ.get(OUT_ENV)
+        if out_dir:
+            out = Path(out_dir)
+            out.mkdir(parents=True, exist_ok=True)
+            dest = out / "selftest_out.jpg"
+            dest.write_bytes(produced)
+            _emit(f"[selftest] artifact={dest} size={dest.stat().st_size} bytes")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    window.close()
+    _emit("[selftest] PASS")
+    return 0
 
 
 def main() -> int:
-    """启动 GUI，返回进程退出码。"""
+    """启动 GUI（或自检），返回进程退出码。"""
+    if os.environ.get(SELFTEST_ENV) == "1":
+        try:
+            return _selftest()
+        except Exception:
+            traceback.print_exc()
+            try:
+                sys.stderr.flush()
+            except Exception:
+                pass
+            _fail("自检过程抛出异常")
+            return 1
+
+    from PySide6.QtWidgets import QApplication
+
+    from lossless_compressor.ui.main_window import MainWindow
+
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
