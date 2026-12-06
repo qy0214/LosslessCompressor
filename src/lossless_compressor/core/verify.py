@@ -1,4 +1,11 @@
-"""像素一致性校验：确保输出与输入解码后逐字节相同。"""
+"""像素一致性校验：确保输出与输入解码后逐字节相同。
+
+比对分两层：
+- 8 位视图：统一转成 RGBA 逐字节比较，覆盖 alpha 与透明像素下的 RGB；
+- 高位深视图：源/输出任一侧是 16/32 位模式时，额外比较原始通道字节，
+  防止「16 位被截断成 8 位」仍被判定为一致。
+尺寸也必须一致：只比较像素字节长度会漏掉 1x2 与 2x1 这种同字节数的差异。
+"""
 from __future__ import annotations
 
 import io
@@ -8,6 +15,9 @@ from PIL import Image, ImageSequence
 
 from .errors import VerificationFailedError
 
+_16BIT_MODES = ("I;16", "I;16B", "I;16L", "I;16N")
+_32BIT_MODES = ("I", "F")
+
 
 @dataclass(frozen=True)
 class VerifyResult:
@@ -16,36 +26,99 @@ class VerifyResult:
     frame_count: int = 1
 
 
-def _load_frames(data: bytes) -> list[tuple[bytes, int]]:
-    """把图片解码成逐帧的 (像素字节, 帧时长) 序列。"""
+@dataclass(frozen=True)
+class _Frame:
+    size: tuple[int, int]
+    pixels: bytes
+    duration: int
+    raw: tuple[str, bytes] | None
+
+    def same_image(self, other: "_Frame") -> bool:
+        return (
+            self.size == other.size
+            and self.pixels == other.pixels
+            and self.raw == other.raw
+        )
+
+
+def _register_heif_opener() -> None:
+    """注册 HEIC/HEIF 解码器（缺失时忽略，交给 Pillow 原生能力）。"""
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
+
+
+def _raw_channels(frame: Image.Image) -> tuple[str, bytes] | None:
+    """高位深图的原始通道字节；8 位图返回 None。"""
+    if frame.mode in _16BIT_MODES:
+        # 归一到大端/小端都能表示的 I;16，避免同值不同端序被误判
+        return ("16", frame.convert("I;16").tobytes())
+    if frame.mode in _32BIT_MODES:
+        return (frame.mode, frame.tobytes())
+    return None
+
+
+def _frame_of(frame: Image.Image) -> _Frame:
+    try:
+        duration = int(frame.info.get("duration", 0) or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    return _Frame(
+        size=frame.size,
+        pixels=frame.convert("RGBA").tobytes(),
+        duration=duration,
+        raw=_raw_channels(frame),
+    )
+
+
+def _load_frames(data: bytes) -> list[_Frame]:
+    """把图片解码成逐帧的尺寸 / RGBA 像素 / 原始高位深字节 / 时长。"""
+    _register_heif_opener()
     img = Image.open(io.BytesIO(data))
-    frames: list[tuple[bytes, int]] = []
+    frames: list[_Frame] = []
     for frame in ImageSequence.Iterator(img):
-        frames.append((frame.convert("RGBA").tobytes(), frame.info.get("duration", 0)))
+        frames.append(_frame_of(frame))
     if not frames:
-        frames.append((img.convert("RGBA").tobytes(), 0))
+        frames.append(_frame_of(img))
     return frames
 
 
-def _coalesce(frames: list[tuple[bytes, int]]) -> list[tuple[bytes, int]]:
+def _coalesce(frames: list[_Frame]) -> list[_Frame]:
     """合并连续像素完全相同的帧，时长相加。
 
     GIF 优化器（如 gifsicle）会把连续相同的帧合并成一帧并累加时长，
     这在视觉与播放速度上完全等价。合并后再比较才不会误判为有损。
     """
-    result: list[tuple[bytes, int]] = []
-    for pixels, duration in frames:
-        if result and result[-1][0] == pixels:
-            result[-1] = (pixels, result[-1][1] + duration)
+    result: list[_Frame] = []
+    for frame in frames:
+        if result and result[-1].same_image(frame):
+            previous = result[-1]
+            result[-1] = _Frame(
+                size=previous.size,
+                pixels=previous.pixels,
+                duration=previous.duration + frame.duration,
+                raw=previous.raw,
+            )
         else:
-            result.append((pixels, duration))
+            result.append(frame)
     return result
 
 
 def pixels_of(data: bytes, fmt: str | None = None) -> tuple[bytes, int]:
-    """返回 (首帧像素字节, 帧数)。"""
+    """返回 (首帧 RGBA 像素字节, 帧数)。"""
     frames = _load_frames(data)
-    return frames[0][0], len(frames)
+    return frames[0].pixels, len(frames)
+
+
+def frame_count(data: bytes) -> int:
+    """解码后的帧数；解码失败时返回 0。"""
+    try:
+        return len(_load_frames(data))
+    except Exception:
+        return 0
 
 
 def verify_lossless(
@@ -69,7 +142,6 @@ def verify_lossless(
     except Exception as exc:
         return VerifyResult(False, f"输出文件解码失败: {exc}", 0)
 
-    # 合并连续相同帧后再比较，使帧合并类的等价优化不被误判
     src_cmp = _coalesce(src)
     dst_cmp = _coalesce(dst)
 
@@ -81,22 +153,35 @@ def verify_lossless(
         )
 
     for index, (a, b) in enumerate(zip(src_cmp, dst_cmp)):
-        if len(a[0]) != len(b[0]):
+        if a.size != b.size:
             return VerifyResult(
                 False,
-                f"第 {index} 帧尺寸不一致",
+                f"第 {index} 帧尺寸不一致: 原始 {a.size}, 输出 {b.size}",
                 len(dst_cmp),
             )
-        if a[0] != b[0]:
+        if (a.raw is None) != (b.raw is None):
+            return VerifyResult(
+                False,
+                f"第 {index} 帧位深不一致（原始 {a.raw[0] if a.raw else '8'} 位，"
+                f"输出 {b.raw[0] if b.raw else '8'} 位）",
+                len(dst_cmp),
+            )
+        if a.pixels != b.pixels:
             return VerifyResult(
                 False,
                 f"第 {index} 帧像素不一致",
                 len(dst_cmp),
             )
-        if check_duration and a[1] != b[1]:
+        if a.raw is not None and b.raw is not None and a.raw != b.raw:
             return VerifyResult(
                 False,
-                f"第 {index} 帧时长不一致: 原始 {a[1]}ms, 输出 {b[1]}ms",
+                f"第 {index} 帧高位深像素不一致",
+                len(dst_cmp),
+            )
+        if check_duration and a.duration != b.duration:
+            return VerifyResult(
+                False,
+                f"第 {index} 帧时长不一致: 原始 {a.duration}ms, 输出 {b.duration}ms",
                 len(dst_cmp),
             )
 

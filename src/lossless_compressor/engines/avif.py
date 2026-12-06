@@ -13,8 +13,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from ..core.convert import _isobmff_bit_depth
+from ..core import metadata
 from ..core.errors import EngineError, UnsupportedFormatError
+from ..core.isobmff import isobmff_bit_depth
 from ..core.paths import find_tool
 from ..core.verify import verify_lossless
 from .base import Engine, EngineResult
@@ -48,7 +49,7 @@ def _check_source_bit_depth(data: bytes) -> None:
     8 位 AVIF 会静默丢掉精度却仍能通过像素比对。因此位深超过 8 位时
     必须显式拒绝（与 core.convert 的位深闸门同一口径）。
     """
-    depth = _isobmff_bit_depth(data)
+    depth = isobmff_bit_depth(data)
     if depth is None:
         raise EngineError(
             "无法确认源 AVIF 的真实位深，无法保证无损重编码，已拒绝"
@@ -71,6 +72,7 @@ def optimize_avif(data: bytes, level: int = 2) -> bytes:
     _check_source_bit_depth(data)
     # avifenc 不能解码 AVIF：必须先解出像素，再写成 PNG 交给它编码。
     decoded = _decode_avif(data)
+    original_meta = metadata.read(data)
 
     with tempfile.TemporaryDirectory() as tmp:
         src_path = Path(tmp) / "in.png"
@@ -80,7 +82,7 @@ def optimize_avif(data: bytes, level: int = 2) -> bytes:
         except Exception as exc:
             raise EngineError(f"AVIF 中间态 PNG 写入失败: {exc}") from exc
 
-        cmd = [exe, "--lossless"]
+        cmd = [exe, "--lossless", *metadata.avif_encoder_args(original_meta, tmp)]
         if level >= 4:
             # avifenc 的 --speed 必须带取值（默认 6，越大越快）。
             cmd += ["--speed", "8"]

@@ -29,11 +29,19 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | GIF | ✅ gifsicle | — | `vendor/engines/gifsicle.exe` |
 | WebP | ✅（`lossless=True, exact=True`） | ✅ | Pillow |
 | BMP | ✅ | — | Pillow |
-| TIFF | ✅ | — | Pillow |
-| PSD | ✅ | — | Pillow |
-| ICO | ✅ | — | Pillow |
-| HEIC / HEIF | ✅ | — | `pillow-heif` |
+| TIFF | ✅（多页 TIFF 保留全部页） | — | Pillow |
+| PSD | ❌ 无（重写会压平图层） | ✅（转 PNG） | Pillow 仅解码 |
+| ICO | ❌ 无（重写会改尺寸条目集合） | ✅（转 PNG） | Pillow 仅解码 |
+| HEIC / HEIF | ❌ 无（无无损重写路径） | ✅（转 PNG / WebP） | `pillow-heif` 仅解码 |
 | AVIF | ✅（需 `vendor/engines/avifenc.exe`，缺失时禁用） | ✅ | libavif 原生库 |
+
+> **PSD / ICO / HEIC 为什么没有无损优化**：程序**不会**用「能写出来」冒充「无损」。
+> - **PSD**：Pillow 没有 PSD 写入器，且任何重写都会压平图层结构；
+> - **ICO**：Pillow 只暴露最大的一帧，重写会改变 ICONDIR 里的尺寸集合（多尺寸图标会丢图）；
+> - **HEIC / HEIF**：没有可靠的无损重写路径（10/12 位 HEIC 会被静默截断成 8 位）。
+>
+> 这三种格式会被标记为「**不支持**」，**原文件一个字节都不会动**；
+> 需要的话请用**格式转换**把它们导出成 PNG。
 
 > **当前代码实际调用的是哪条实现**：
 > PNG 走 **pyoxipng 轮子**（`engines/png.py` 里 `import oxipng`），
@@ -79,6 +87,23 @@ Pillow 自带的 AVIF 支持**没有**无损编码能力，用它只能产出有
 
 > 只有**格式转换到 JPEG** 是有损的，UI 里已明确标注「JPEG（有损）」，
 > 且该路径不做像素一致性校验。
+
+### 元数据（EXIF / ICC / XMP）
+
+像素一致不等于「文件看起来一样」：**EXIF 里的 Orientation 决定照片朝哪边摆，
+ICC 决定颜色**。丢掉它们，用户看到的就是「照片方向反了 / 颜色变了」，
+即使像素字节完全一致。
+
+因此程序对元数据有明确要求：
+
+- **同格式优化**：候选结果若丢失或改变了原始的 EXIF / ICC / XMP，**直接弃用该候选**；
+- **JPEG**：优先用 `jpegtran -copy all` 保留标记，失败时回退到不复制标记的参数
+  （此时元数据校验不通过，结果等同「保留原文件」）；
+- **WebP / PNG / AVIF 转换**：显式透传 `exif` / `icc_profile` / `xmp`；
+- **动画转 JPEG**：JPEG 承载不了动画，**只保留第一帧**，结果消息里会明确提示。
+
+另外，**位深与尺寸也参与校验**：16 位图被截断成 8 位、或者 1×2 被写成 2×1
+（像素字节数相同）都会被判定为不一致，不会被误报成「无损」。
 
 ## 使用
 

@@ -79,6 +79,8 @@ class _Task(QRunnable):
         batch: _Batch,
         target_fmt: str | None = None,
         root=None,
+        fmt: str = "",
+        quality: int = 90,
     ) -> None:
         super().__init__()
         self.index = index
@@ -89,6 +91,8 @@ class _Task(QRunnable):
         self.level = level
         self.target_fmt = target_fmt
         self.root = root
+        self.fmt = fmt
+        self.quality = quality
         self._emit = emit
         self._lock = lock
         self._batch = batch
@@ -109,9 +113,11 @@ class _Task(QRunnable):
             return None
 
         # PNG 任务需要限流：oxipng 内部已多线程，并发过高会过度订阅。
-        # 格式判定只认魔数，扩展名不参与。
-        is_png = detect_format(self.path) == "png"
-        acquired = self._lock.acquire() if is_png else False
+        # 只有「同格式 PNG 优化」会调用 oxipng；转换为 PNG 走 Pillow，不需要限流。
+        # 行里已有格式时直接复用，避免重复读文件头。
+        fmt = self.fmt or detect_format(self.path) or ""
+        needs_png_lock = fmt == "png" and self.target_fmt is None
+        acquired = self._lock.acquire() if needs_png_lock else False
         try:
             if self._batch.is_canceled():
                 return None
@@ -124,6 +130,7 @@ class _Task(QRunnable):
                     level=self.level,
                     target_fmt=self.target_fmt,
                     root=self.root,
+                    quality=self.quality,
                 )
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
@@ -200,12 +207,14 @@ class CompressWorker(QObject):
         backup_dir=None,
         level: int = 2,
         target_fmt: str | None = None,
+        quality: int = 90,
     ) -> None:
         """提交一批任务。
 
-        items 的元素支持两种形状：
-            (行号, 路径)          —— root=None，输出到目录时平铺
-            (行号, 路径, 根目录)  —— root 用于保留输出时的相对目录结构
+        items 的元素支持三种形状：
+            (行号, 路径)                  —— root=None，输出到目录时平铺
+            (行号, 路径, 根目录)          —— root 用于保留输出时的相对目录结构
+            (行号, 路径, 根目录, 格式)    —— 复用导入时已探测的格式，避免重复读文件
 
         新批次会取代旧批次：旧批次 drain 时静默结算，
         不会污染新批次的 file_done / progress。
@@ -224,6 +233,7 @@ class CompressWorker(QObject):
             index, path = item[0], item[1]
             # root 是按文件的：不同文件可能来自不同的导入根目录
             root = item[2] if len(item) > 2 else None
+            fmt = item[3] if len(item) > 3 else ""
             task = _Task(
                 index,
                 path,
@@ -236,6 +246,8 @@ class CompressWorker(QObject):
                 batch,
                 target_fmt,
                 root,
+                fmt,
+                quality,
             )
             self._pool.start(task)
 

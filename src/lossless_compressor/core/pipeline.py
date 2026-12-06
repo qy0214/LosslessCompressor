@@ -9,7 +9,7 @@ from .convert import CONVERT_TARGETS, LOSSY_TARGETS, convert_bytes
 from .detect import detect_format
 from .errors import LosslessCompressorError
 from .output import OutputMode, apply_output
-from .verify import verify_lossless
+from .verify import frame_count, verify_lossless
 
 
 class status:
@@ -43,6 +43,7 @@ def _convert_file(
     write: bool,
     target_fmt: str,
     root=None,
+    quality: int = 90,
 ) -> FileResult:
     """格式转换路径：解码 -> 目标编码 -> 落盘。"""
     target = (target_fmt or "").strip().lower()
@@ -64,7 +65,7 @@ def _convert_file(
         effective_mode = OutputMode.TO_DIRECTORY
 
     try:
-        produced = convert_bytes(original, fmt, target)
+        produced = convert_bytes(original, fmt, target, quality=quality)
     except LosslessCompressorError as exc:
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, str(exc))
     except Exception as exc:
@@ -97,6 +98,8 @@ def _convert_file(
 
     if lossy:
         message = f"已转换为 {target}（有损转换，未做像素一致性校验）"
+        if frame_count(original) > 1:
+            message += "；注意：动画只保留了第一帧"
     else:
         message = f"已转换为 {target}（像素级无损）"
     return FileResult(
@@ -113,6 +116,7 @@ def process_file(
     write: bool = True,
     target_fmt: str | None = None,
     root=None,
+    quality: int = 90,
 ) -> FileResult:
     """处理单个文件。任何失败都不得损坏原文件。
 
@@ -132,12 +136,21 @@ def process_file(
 
     if target_fmt:
         return _convert_file(
-            path, fmt, original, original_size, mode, dst_dir, backup_dir, write, target_fmt, root
+            path, fmt, original, original_size, mode, dst_dir, backup_dir, write,
+            target_fmt, root, quality,
         )
 
     engine = get_engine(fmt)
     if engine is None:
-        return FileResult(path, fmt, original_size, original_size, 0, status.UNSUPPORTED, f"暂无 {fmt} 的无损优化路径")
+        hint = ""
+        if fmt in ("heic", "heif"):
+            hint = "；HEIC/HEIF 可转换为 PNG 或 WebP"
+        elif fmt in ("psd", "ico"):
+            hint = f"；{fmt.upper()} 重写会丢失结构或尺寸条目，可转换为 PNG"
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.UNSUPPORTED,
+            f"暂无 {fmt} 的无损优化路径{hint}",
+        )
 
     try:
         produced = engine.optimize(original, fmt, level=level).data

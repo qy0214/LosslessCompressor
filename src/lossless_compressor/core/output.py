@@ -4,6 +4,8 @@ from __future__ import annotations
 import enum
 import os
 import shutil
+import tempfile
+import time
 from pathlib import Path
 
 from .detect import FORMAT_EXTENSIONS, detect_format
@@ -59,20 +61,48 @@ def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None)
 
 
 def write_atomic(target: Path, data: bytes) -> None:
-    """写入文件。先写临时文件，成功后原子重命名。"""
+    """写入文件。先写临时文件，成功后原子重命名。
+
+    临时文件用 mkstemp 生成唯一名字：同名源文件并发输出到同一个目标目录时，
+    固定的 `<name>.tmp` 会被两个线程同时写坏。
+
+    重命名带退避重试：Windows 上多个线程同时 replace 到同一个目标文件时，
+    系统可能瞬时返回「拒绝访问」（WinError 5，共享冲突）。这是操作系统层面的
+    瞬时状态而非真实失败，退避后重试即可；重试耗尽才向上抛错。
+    """
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=target.name + ".", suffix=".tmp", dir=str(target.parent)
+    )
     try:
-        with open(tmp, "wb") as fh:
+        with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, target)
+        _replace_with_retry(tmp_name, target)
     except Exception:
-        if tmp.exists():
-            tmp.unlink()
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
         raise
+
+
+def _replace_with_retry(tmp_name: str, target: Path, attempts: int = 20) -> None:
+    """原子重命名，遇到 Windows 瞬时共享冲突时退避重试。"""
+    delay = 0.005
+    last: OSError | None = None
+    for attempt in range(attempts):
+        try:
+            os.replace(tmp_name, target)
+            return
+        except PermissionError as exc:  # WinError 5：目标文件被瞬时占用
+            last = exc
+            time.sleep(delay)
+            delay = min(delay * 2, 0.2)
+    assert last is not None
+    raise last
 
 
 def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:

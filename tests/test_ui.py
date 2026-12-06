@@ -111,6 +111,23 @@ def _wait_for(spy, timeout_ms: int = 10000) -> bool:
     return True
 
 
+def _wait_rows(win, expected: int, timeout_ms: int = 10000) -> bool:
+    """等待后台目录扫描把行数补到 expected（扫描在 QThread 里跑）。"""
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance()
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while win.model.rowCount() != expected:
+        if app is not None:
+            app.processEvents()
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.005)
+    return True
+
+
 def test_worker_thread_counts_are_sane():
     assert worker_threads() >= 1
     assert png_semaphore() >= 1
@@ -224,7 +241,7 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
 
     def fake_process_file(
         path, mode, dst_dir=None, backup_dir=None, level=2, write=True,
-        target_fmt=None, root=None,
+        target_fmt=None, root=None, quality=90,
     ):
         calls.append(Path(path))
         if Path(path).name.startswith("blocker"):
@@ -248,6 +265,7 @@ def test_worker_cancel_then_restart_does_not_revive_canceled_tasks(qapp, tmp_pat
             write=write,
             target_fmt=target_fmt,
             root=root,
+            quality=quality,
         )
 
     monkeypatch.setattr(worker_mod, "process_file", fake_process_file)
@@ -352,7 +370,7 @@ def test_main_window_adds_paths_and_scans_folders_recursively(qapp, tmp_path):
     win.add_paths([src, tmp_path])
 
     # 同一个文件不重复入表
-    assert win.model.rowCount() == 3
+    assert _wait_rows(win, 3), win.model.rowCount()
     names = {win.model.row_at(i).path.name for i in range(win.model.rowCount())}
     assert names == {"a.png", "b.png", "note.txt"}
 
@@ -643,7 +661,7 @@ def test_main_window_output_directory_keeps_relative_structure(qapp, tmp_path):
 
     win = MainWindow()
     win.add_paths([root])
-    assert win.model.rowCount() == 2
+    assert _wait_rows(win, 2), win.model.rowCount()
     win.mode_combo.setCurrentIndex(1)  # 输出到新目录
     win.set_output_dir(out_dir)
 
@@ -779,6 +797,7 @@ def test_main_window_skips_backup_directories_on_reimport(qapp, tmp_path):
 
     win = MainWindow()
     win.add_paths([root])
+    assert _wait_rows(win, 1), win.model.rowCount()
     fin = _spy(win.worker.finished)
     win.start()
     assert _wait_for(fin, 20000), "finished 未在超时内发出"
@@ -787,6 +806,7 @@ def test_main_window_skips_backup_directories_on_reimport(qapp, tmp_path):
 
     win2 = MainWindow()
     win2.add_paths([root])
+    assert _wait_rows(win2, 1), win2.model.rowCount()
     paths = [win2.model.row_at(i).path for i in range(win2.model.rowCount())]
     assert win2.model.rowCount() == 1, [str(p) for p in paths]
     assert all("_backup" not in p.parts for p in paths), [str(p) for p in paths]

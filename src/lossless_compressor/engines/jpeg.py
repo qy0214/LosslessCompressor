@@ -1,11 +1,11 @@
 ﻿"""JPEG 无损优化：优先 libjpeg-turbo jpegtran，回退 mozjpeg wheel。"""
 from __future__ import annotations
 
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
+from ..core import metadata
 from ..core.errors import EngineError
 from ..core.paths import find_tool
 from ..core.verify import assert_lossless
@@ -17,8 +17,12 @@ def find_jpegtran() -> str | None:
     return find_tool("jpegtran")
 
 
-def _optimize_with_jpegtran(data: bytes, level: int) -> bytes | None:
-    """用 jpegtran 做无损优化。失败或无输出时返回 None。"""
+def _run_jpegtran(data: bytes, copy_all: bool) -> bytes | None:
+    """用 jpegtran 做无损优化。失败或无输出时返回 None。
+
+    copy_all=True 时保留 EXIF/ICC/XMP 等标记；但它在个别文件上会静默失败
+    （退出码 0、无输出），因此调用方需要用 False 再兜底一次。
+    """
     exe = find_jpegtran()
     if exe is None:
         return None
@@ -26,14 +30,30 @@ def _optimize_with_jpegtran(data: bytes, level: int) -> bytes | None:
         src_path = Path(tmp) / "in.jpg"
         out_path = Path(tmp) / "out.jpg"
         src_path.write_bytes(data)
-        cmd = [exe, "-optimize", "-progressive", "-outfile", str(out_path), str(src_path)]
+        cmd = [exe]
+        if copy_all:
+            cmd += ["-copy", "all"]
+        cmd += ["-optimize", "-progressive", "-outfile", str(out_path), str(src_path)]
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, OSError):
             return None
+        # jpegtran 失败时可能仍返回 0，必须检查输出文件是否存在且非空
         if result.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
             return None
         return out_path.read_bytes()
+
+
+def _optimize_with_jpegtran(data: bytes) -> bytes | None:
+    """用 jpegtran 优化，优先保留元数据的 -copy all。
+
+    只有 -copy all 真正失败（无输出）时才回退到不复制标记的参数，
+    避免每个文件都跑两次子进程。回退结果仍会经过元数据检查。
+    """
+    with_copy = _run_jpegtran(data, copy_all=True)
+    if with_copy is not None:
+        return with_copy
+    return _run_jpegtran(data, copy_all=False)
 
 
 def _optimize_with_mozjpeg(data: bytes) -> bytes | None:
@@ -55,25 +75,30 @@ def _optimize_with_mozjpeg(data: bytes) -> bytes | None:
 
 
 def optimize_jpeg(data: bytes, level: int = 2) -> bytes:
-    """对 JPEG 做无损优化。像素若有任何变化则抛异常，不产出结果。"""
+    """对 JPEG 做无损优化。像素或元数据有任何变化都不采用该候选。"""
+    original_meta = metadata.read(data)
+
     candidates: list[bytes] = []
-    jpegtran_out = _optimize_with_jpegtran(data, level)
+    jpegtran_out = _optimize_with_jpegtran(data)
     if jpegtran_out is not None:
         candidates.append(jpegtran_out)
     mozjpeg_out = _optimize_with_mozjpeg(data)
     if mozjpeg_out is not None:
         candidates.append(mozjpeg_out)
-    if not candidates:
-        raise EngineError("JPEG 无损优化失败：jpegtran 与 mozjpeg 均不可用")
+
     best = data
     for candidate in candidates:
         if len(candidate) >= len(best):
+            continue
+        # 元数据必须完整保留：EXIF Orientation 丢失会让照片方向改变。
+        if metadata.lost_keys(original_meta, metadata.read(candidate)):
             continue
         try:
             assert_lossless(data, candidate)
         except Exception:
             continue
         best = candidate
+
     if best is data:
         assert_lossless(data, data)
     return best

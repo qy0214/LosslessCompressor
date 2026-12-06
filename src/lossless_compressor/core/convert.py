@@ -17,7 +17,9 @@ from pathlib import Path
 
 from PIL import Image, ImageSequence
 
+from . import metadata
 from .errors import EngineError, UnsupportedFormatError, VerificationFailedError
+from .isobmff import isobmff_bit_depth
 from .paths import find_tool
 from .verify import verify_lossless
 
@@ -127,7 +129,7 @@ def _psd_bit_depth(data: bytes) -> int | None:
 
 
 def _iter_boxes(data: bytes, start: int = 0, end: int | None = None):
-    """遍历 ISOBMFF / JP2 盒子，产出 (类型, 负载)。"""
+    """遍历 JP2 盒子，产出 (类型, 负载)。"""
     if end is None:
         end = len(data)
     offset = start
@@ -174,81 +176,6 @@ def _jp2_bit_depth(data: bytes) -> int | None:
     return None
 
 
-def _plausible_box(data: bytes, type_offset: int) -> bool:
-    """粗略校验某处 4 字节类型名是否真的位于盒子头中（避免在数据区误匹配）。"""
-    if type_offset < 4:
-        return False
-    length = int.from_bytes(data[type_offset - 4 : type_offset], "big")
-    if length == 0:
-        # length == 0 表示盒子延伸到文件尾，无法据此证明 4 字节类型名在盒头上，
-        # 收紧为不接受，避免在 mdat 数据区误匹配。
-        return False
-    if length == 1:
-        return type_offset + 12 <= len(data)
-    return 8 <= length and type_offset - 4 + length <= len(data)
-
-
-def _av1c_bit_depth(payload: bytes) -> int | None:
-    """从 av1C 盒负载解析 AV1 的位深。
-
-    AV1CodecConfigurationRecord 只有一种布局，位深标志只出现在 byte2：
-
-    - byte0 = marker(1) | version(7) = 0x81；
-    - byte1 = seq_profile(3) | seq_level_idx_0(5)（**与位深无关，不参与推算**）；
-    - byte2 = seq_tier(1) | high_bitdepth(1) | twelve_bit(1) | monochrome(1)
-      | chroma_subsampling_x(1) | chroma_subsampling_y(1)
-      | chroma_sample_position(2)。
-
-    因此 high_bitdepth = byte2 & 0x40、twelve_bit = byte2 & 0x20：
-    twelve_bit 为 1 -> 12 位，high_bitdepth 为 1 -> 10 位，否则 8 位。
-    """
-    if len(payload) < 3 or payload[0] != 0x81:
-        return None
-    byte2 = payload[2]
-    if byte2 & 0x20:  # twelve_bit
-        return 12
-    if byte2 & 0x40:  # high_bitdepth
-        return 10
-    return 8
-
-
-def _isobmff_bit_depth(data: bytes) -> int | None:
-    """从 ISOBMFF 容器（HEIF/HEIC/AVIF）嗅探位深：pixi / av1C / hvcC。
-
-    多条路径都能给出深度时取更大的那个（宁可拒绝也不放过精度损失）。
-    """
-    depths: list[int] = []
-
-    # pixi：FullBox，num_channels + 每个通道的位深
-    index = data.find(b"pixi")
-    if index != -1 and _plausible_box(data, index):
-        payload = index + 4
-        if payload + 5 <= len(data):
-            count = data[payload + 4]
-            bits = data[payload + 5 : payload + 5 + count]
-            if count and len(bits) == count and all(b in (1, 2, 4, 8, 10, 12, 16) for b in bits):
-                depths.append(max(bits))
-
-    # av1C：AV1CodecConfigurationRecord
-    index = data.find(b"av1C")
-    if index != -1 and _plausible_box(data, index):
-        payload = index + 4
-        depth = _av1c_bit_depth(data[payload : payload + 16])
-        if depth is not None:
-            depths.append(depth)
-
-    # hvcC：HEVCDecoderConfigurationRecord，bitDepthLumaMinus8 在负载偏移 17
-    index = data.find(b"hvcC")
-    if index != -1 and _plausible_box(data, index):
-        payload = index + 4
-        if payload + 18 <= len(data) and data[payload] == 0x01:
-            depth = data[payload + 17] + 8
-            if depth in (8, 10, 12):
-                depths.append(depth)
-
-    return max(depths) if depths else None
-
-
 def _mode_bit_depth(img: Image.Image) -> int:
     """按 Pillow 模式判断位深（只能反映解码之后的精度）。"""
     if img.mode in _16BIT_MODES:
@@ -273,7 +200,7 @@ def _source_bit_depth(data: bytes, src_fmt: str) -> int | None:
     if src_fmt == "jp2":
         return _jp2_bit_depth(data)
     if src_fmt in ("heic", "heif", "avif"):
-        return _isobmff_bit_depth(data)
+        return isobmff_bit_depth(data)
     if src_fmt in _EIGHT_BIT_ONLY_FORMATS:
         return 8
     return None
@@ -343,69 +270,78 @@ def _flatten_white(img: Image.Image) -> Image.Image:
     return Image.alpha_composite(background, rgba).convert("RGB")
 
 
-def _encode_png(frames: list[Image.Image], durations: list[int]) -> bytes:
+def _encode_png(
+    frames: list[Image.Image], durations: list[int], meta: dict[str, bytes]
+) -> bytes:
     """编码为 PNG（PNG 本身无损）。"""
     prepared = [_to_png_mode(frame) for frame in frames]
+    kwargs: dict[str, object] = {"format": "PNG", **metadata.pillow_kwargs(meta)}
     buf = io.BytesIO()
     try:
         if len(prepared) == 1:
-            prepared[0].save(buf, format="PNG")
+            prepared[0].save(buf, **kwargs)
         else:
             prepared[0].save(
                 buf,
-                format="PNG",
                 save_all=True,
                 append_images=prepared[1:],
                 duration=durations,
+                **kwargs,
             )
     except Exception as exc:
         raise EngineError(f"PNG 编码失败: {exc}") from exc
     return buf.getvalue()
 
 
-def _encode_webp(frames: list[Image.Image], durations: list[int]) -> bytes:
+def _encode_webp(
+    frames: list[Image.Image], durations: list[int], meta: dict[str, bytes]
+) -> bytes:
     """编码为 WebP。必须 lossless=True + exact=True，否则像素会不一致。"""
     prepared = [_to_rgba(frame) for frame in frames]
+    kwargs: dict[str, object] = {
+        "format": "WEBP",
+        "lossless": True,
+        "exact": True,
+        "quality": 100,
+        "method": 4,
+        **metadata.pillow_kwargs(meta),
+    }
     buf = io.BytesIO()
     try:
         if len(prepared) == 1:
-            prepared[0].save(
-                buf,
-                format="WEBP",
-                lossless=True,
-                exact=True,
-                quality=100,
-                method=4,
-            )
+            prepared[0].save(buf, **kwargs)
         else:
             prepared[0].save(
                 buf,
-                format="WEBP",
                 save_all=True,
                 append_images=prepared[1:],
                 duration=durations,
-                lossless=True,
-                exact=True,
-                quality=100,
-                method=4,
+                **kwargs,
             )
     except Exception as exc:
         raise EngineError(f"WebP 编码失败: {exc}") from exc
     return buf.getvalue()
 
 
-def _encode_jpeg(frames: list[Image.Image], quality: int) -> bytes:
+def _encode_jpeg(
+    frames: list[Image.Image], quality: int, meta: dict[str, bytes]
+) -> bytes:
     """编码为 JPEG。JPEG 一定有损，且不支持 alpha。"""
     frame = _flatten_white(frames[0])
     buf = io.BytesIO()
     try:
-        frame.save(buf, format="JPEG", quality=int(quality))
+        frame.save(
+            buf,
+            format="JPEG",
+            quality=int(quality),
+            **metadata.pillow_kwargs(meta),
+        )
     except Exception as exc:
         raise EngineError(f"JPEG 编码失败: {exc}") from exc
     return buf.getvalue()
 
 
-def _encode_avif(frames: list[Image.Image]) -> bytes:
+def _encode_avif(frames: list[Image.Image], meta: dict[str, bytes]) -> bytes:
     """编码为 AVIF。必须走 libavif 原生库 avifenc --lossless。"""
     exe = find_tool("avifenc")
     if exe is None:
@@ -417,8 +353,9 @@ def _encode_avif(frames: list[Image.Image]) -> bytes:
     with tempfile.TemporaryDirectory() as tmp:
         src_path = Path(tmp) / "in.png"
         out_path = Path(tmp) / "out.avif"
-        src_path.write_bytes(_encode_png([_to_rgba(frames[0])], [0]))
-        cmd = [exe, "--lossless", str(src_path), str(out_path)]
+        src_path.write_bytes(_encode_png([_to_rgba(frames[0])], [0], {}))
+        cmd = [exe, "--lossless", *metadata.avif_encoder_args(meta, tmp)]
+        cmd += [str(src_path), str(out_path)]
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -477,14 +414,21 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
             "无法保证无损转换，已拒绝"
         )
 
+    if target == "avif" and len(frames) > 1:
+        # avifenc 的序列编码需要完整的时序封装，当前链路只喂单张 PNG：
+        # 直接拒绝，避免静默只保留第一帧。
+        raise UnsupportedFormatError("动画图转换为 AVIF 暂不支持（会丢失其余帧），已拒绝")
+
+    src_meta = metadata.read(data)
+
     if target == "png":
-        produced = _encode_png(frames, durations)
+        produced = _encode_png(frames, durations, src_meta)
     elif target == "webp":
-        produced = _encode_webp(frames, durations)
+        produced = _encode_webp(frames, durations, src_meta)
     elif target == "jpeg":
-        produced = _encode_jpeg(frames, quality)
+        produced = _encode_jpeg(frames, quality, src_meta)
     else:
-        produced = _encode_avif(frames)
+        produced = _encode_avif(frames, src_meta)
 
     if not produced:
         raise EngineError(f"{target} 转换未产出有效数据")

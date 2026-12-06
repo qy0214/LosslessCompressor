@@ -22,14 +22,20 @@ class ItemRow:
 
 
 def human_size(num: int) -> str:
-    """把字节数格式化成人类可读字符串。"""
+    """把字节数格式化成人类可读字符串。
+
+    结果变大时 saved 为负数，必须保留负号，否则界面会显示「节省 -1.2 MB」
+    却看起来像正数。
+    """
     step = 1024.0
-    value = float(num)
+    sign = "-" if num < 0 else ""
+    value = float(abs(num))
     for unit in ("B", "KB", "MB", "GB"):
         if value < step or unit == "GB":
-            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            body = f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            return sign + body
         value /= step
-    return f"{value:.1f} GB"
+    return f"{sign}{value:.1f} GB"
 
 
 class FileTableModel(QAbstractTableModel):
@@ -76,6 +82,15 @@ class FileTableModel(QAbstractTableModel):
     def add_row(self, row: ItemRow) -> None:
         self.beginInsertRows(QModelIndex(), len(self._rows), len(self._rows))
         self._rows.append(row)
+        self.endInsertRows()
+
+    def add_rows(self, rows: list[ItemRow]) -> None:
+        """批量追加，只发一次插入信号（大目录导入时避免逐行刷新）。"""
+        if not rows:
+            return
+        start = len(self._rows)
+        self.beginInsertRows(QModelIndex(), start, start + len(rows) - 1)
+        self._rows.extend(rows)
         self.endInsertRows()
 
     def update_row(self, index: int, row: ItemRow) -> None:

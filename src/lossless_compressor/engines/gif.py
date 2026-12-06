@@ -1,7 +1,7 @@
 """GIF 无损优化：优先 gifsicle（正确处理多帧动画），回退 Pillow。"""
 from __future__ import annotations
 
-import shutil
+import io
 import subprocess
 import tempfile
 from pathlib import Path
@@ -49,7 +49,7 @@ def _optimize_with_gifsicle(data: bytes, level: int) -> bytes | None:
 def _optimize_with_pillow(data: bytes) -> bytes | None:
     """Pillow 回退方案。仅适用于帧模式一致的简单 GIF。"""
     try:
-        src = Image.open(__import__("io").BytesIO(data))
+        src = Image.open(io.BytesIO(data))
     except Exception:
         return None
     frame_count = getattr(src, "n_frames", 1)
@@ -64,7 +64,6 @@ def _optimize_with_pillow(data: bytes) -> bytes | None:
         return None
     if not frames:
         return None
-    import io
     buf = io.BytesIO()
     try:
         frames[0].save(

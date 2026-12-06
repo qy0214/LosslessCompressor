@@ -1,7 +1,6 @@
 """主窗口：文件列表、输出策略、进度统计与压缩前后对比。"""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -16,6 +15,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTableView,
     QToolBar,
     QVBoxLayout,
@@ -27,6 +27,7 @@ from ..core.detect import detect_format
 from ..core.output import OutputMode, plan_output
 from ..core.pipeline import status
 from .preview import ComparisonWidget
+from .scanner import DirectoryScanner
 from .table import FileTableModel, ItemRow, human_size
 from .worker import CompressWorker
 
@@ -75,6 +76,17 @@ class MainWindow(QMainWindow):
         # 记录下来，预览时才能反映“当时是怎么处理的”，而不是当前界面上的设置。
         self._jobs: dict[int, tuple[OutputMode, Path | None, str | None]] = {}
 
+        # 处理中禁止清空/追加，否则结果按行号回填会写错行。
+        self._running = False
+        # 目录扫描代次：清空或重新导入后，旧扫描的迟到结果会被丢弃。
+        self._scan_token = 0
+        self._scanners: set[DirectoryScanner] = set()
+        # 增量统计，避免每完成一个文件就全表重算。
+        self._processed = 0
+        self._success = 0
+        self._saved = 0
+        self._original = 0
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress_label = QLabel("已处理 0 / 0")
@@ -107,13 +119,13 @@ class MainWindow(QMainWindow):
         bar = QToolBar("主工具栏")
         self.addToolBar(bar)
 
-        act_add = QAction("添加文件", self)
-        act_add.triggered.connect(self._on_add_files)
-        bar.addAction(act_add)
+        self.act_add = QAction("添加文件", self)
+        self.act_add.triggered.connect(self._on_add_files)
+        bar.addAction(self.act_add)
 
-        act_dir = QAction("添加文件夹", self)
-        act_dir.triggered.connect(self._on_add_folder)
-        bar.addAction(act_dir)
+        self.act_dir = QAction("添加文件夹", self)
+        self.act_dir.triggered.connect(self._on_add_folder)
+        bar.addAction(self.act_dir)
 
         bar.addSeparator()
 
@@ -126,9 +138,9 @@ class MainWindow(QMainWindow):
         self.act_cancel.setEnabled(False)
         bar.addAction(self.act_cancel)
 
-        act_clear = QAction("清空列表", self)
-        act_clear.triggered.connect(self.clear_list)
-        bar.addAction(act_clear)
+        self.act_clear = QAction("清空列表", self)
+        self.act_clear.triggered.connect(self.clear_list)
+        bar.addAction(self.act_clear)
 
     def _build_options(self) -> QWidget:
         """输出模式 / 输出目录 / 输出格式。"""
@@ -168,6 +180,16 @@ class MainWindow(QMainWindow):
         self.fmt_combo.currentIndexChanged.connect(self._on_target_changed)
         row.addWidget(self.fmt_combo)
 
+        self.quality_label = QLabel("JPEG 质量")
+        self.quality_spin = QSpinBox()
+        self.quality_spin.setRange(1, 100)
+        self.quality_spin.setValue(90)
+        self.quality_spin.setToolTip("仅转换为 JPEG 时生效；JPEG 本身有损，质量越高文件越大")
+        self.quality_label.setVisible(False)
+        self.quality_spin.setVisible(False)
+        row.addWidget(self.quality_label)
+        row.addWidget(self.quality_spin)
+
         row.addStretch(1)
         self._on_mode_changed(self.mode_combo.currentIndex())
         return box
@@ -190,31 +212,46 @@ class MainWindow(QMainWindow):
 
     # -- 文件导入 ---------------------------------------------------------
     def add_paths(self, paths) -> None:
-        """导入文件与目录（目录递归扫描）。非图片会被标记为跳过。"""
+        """导入文件与目录（目录在后台递归扫描）。非图片会被标记为跳过。"""
+        if self._running:
+            self._warn("正在处理中，暂时不能添加文件")
+            return
         for path in paths:
             path = Path(path)
             if path.is_dir():
-                self._add_tree(path)
+                self._start_scan(path)
             elif path.is_file():
                 # 用户直接添加的单个文件没有根目录，输出到新目录时保持平铺
                 self._add_one(path, None)
 
-    def _add_tree(self, root: Path) -> None:
-        """递归导入目录，并记住根目录。
-
-        备份目录（名字以 _backup 开头）一律跳过：备份副本不是待处理的新输入，
-        否则会被再次处理并污染目录结构。
-        """
+    def _start_scan(self, root: Path) -> None:
+        """在后台线程扫描目录，避免大目录把界面卡死。"""
         if root.name.startswith(BACKUP_DIR_NAME):
             self._info(f"已跳过备份目录：{root}")
             return
-        for dirpath, dirnames, filenames in os.walk(root):
-            # 就地剪枝：备份目录整棵子树都不进入
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith(BACKUP_DIR_NAME))
-            for name in sorted(filenames):
-                child = Path(dirpath) / name
-                if child.is_file():
-                    self._add_one(child, root)
+        scanner = DirectoryScanner(root, self)
+        scanner.token = self._scan_token
+        self._scanners.add(scanner)
+        # 连接到绑定方法：跨线程信号会排队回主线程，绝不在工作线程里改 model。
+        scanner.found.connect(self._on_scanned)
+        scanner.finished.connect(self._on_scan_finished)
+        scanner.start()
+
+    def _on_scan_finished(self) -> None:
+        scanner = self.sender()
+        if not isinstance(scanner, DirectoryScanner):
+            return
+        self._scanners.discard(scanner)
+        scanner.deleteLater()
+
+    def _on_scanned(self, path: Path, fmt: str, size: int) -> None:
+        """后台扫描结果回到主线程：只做去重与入表，不再读磁盘。"""
+        scanner = self.sender()
+        if not isinstance(scanner, DirectoryScanner):
+            return
+        if scanner.token != self._scan_token or self._running:
+            return
+        self._add_scanned(path, scanner.root, fmt, size)
 
     def _path_key(self, path: Path) -> str:
         try:
@@ -227,6 +264,14 @@ class MainWindow(QMainWindow):
         return self._roots.get(self._path_key(row.path))
 
     def _add_one(self, path: Path, root: Path | None) -> None:
+        fmt = detect_format(path)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        self._add_scanned(path, root, fmt or "", size)
+
+    def _add_scanned(self, path: Path, root: Path | None, fmt: str, size: int) -> None:
         # 同一个文件不重复入表（重复处理会二次改写同一文件）
         key = self._path_key(path)
         if key in self._known_paths:
@@ -234,12 +279,7 @@ class MainWindow(QMainWindow):
         self._known_paths.add(key)
         self._roots[key] = root
 
-        fmt = detect_format(path)
-        try:
-            size = path.stat().st_size
-        except OSError:
-            size = 0
-        if fmt is None:
+        if not fmt:
             # 非图片绝不进入压缩流程，只标记跳过
             self.model.add_row(ItemRow(
                 path=path, fmt="", original_size=size, new_size=size, saved=0,
@@ -252,6 +292,15 @@ class MainWindow(QMainWindow):
             ))
 
     def clear_list(self) -> None:
+        if self._running:
+            self._warn("正在处理中，不能清空列表")
+            return
+        # 让仍在跑的扫描结果失效，并请求停止
+        self._scan_token += 1
+        for scanner in list(self._scanners):
+            scanner.cancel()
+        self._scanners.clear()
+
         self.model.removeRows(0, self.model.rowCount())
         self._known_paths.clear()
         self._roots.clear()
@@ -259,7 +308,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)
         self.progress.setValue(0)
         self.progress_label.setText("已处理 0 / 0")
-        self._update_stats()
+        self._reset_stats()
         self._info("列表已清空")
 
     # -- 输出选项 ---------------------------------------------------------
@@ -276,6 +325,9 @@ class MainWindow(QMainWindow):
     def _dst_dir_path(self) -> Path | None:
         return self._dst_dir
 
+    def _quality(self) -> int:
+        return int(self.quality_spin.value())
+
     def _on_mode_changed(self, _index: int) -> None:
         enabled = self._output_mode() is OutputMode.TO_DIRECTORY
         self.dst_button.setEnabled(enabled)
@@ -283,6 +335,10 @@ class MainWindow(QMainWindow):
 
     def _on_target_changed(self, _index: int) -> None:
         """选了具体目标格式：跨格式不得覆盖原文件，自动切到输出到新目录。"""
+        is_jpeg = self._target_fmt() == "jpeg"
+        self.quality_label.setVisible(is_jpeg)
+        self.quality_spin.setVisible(is_jpeg)
+
         if self._target_fmt() is None:
             return
         if self._output_mode() is not OutputMode.TO_DIRECTORY:
@@ -310,12 +366,13 @@ class MainWindow(QMainWindow):
             row = self.model.row_at(index)
             if row is None or row.status != STATUS_PENDING:
                 continue
-            # root 逐条带上：不同文件可能来自不同的导入根目录
-            items.append((index, row.path, self._root_for(row)))
+            # root 与 fmt 逐条带上：不同文件可能来自不同根目录，格式已探测过
+            items.append((index, row.path, self._root_for(row), row.fmt))
 
         mode = self._output_mode()
         target = self._target_fmt()
         dst_dir = self._dst_dir_path()
+        quality = self._quality()
 
         # 先看有没有活可干，再看参数是否合法
         if not items:
@@ -328,15 +385,19 @@ class MainWindow(QMainWindow):
             self._warn("请先选择输出目录")
             return
 
-        for index, _path, _root in items:
+        for index, _path, _root, _fmt in items:
             self._jobs[index] = (mode, dst_dir, target)
 
+        self._running = True
+        self._set_editing_enabled(False)
         self.act_start.setEnabled(False)
         self.act_cancel.setEnabled(True)
         self.progress.setRange(0, len(items))
         self.progress.setValue(0)
         self.progress_label.setText(f"已处理 0 / {len(items)}")
-        self.worker.start(items, mode, dst_dir=dst_dir, target_fmt=target)
+        self.worker.start(
+            items, mode, dst_dir=dst_dir, target_fmt=target, quality=quality
+        )
 
     def cancel(self) -> None:
         """请求停止。
@@ -364,19 +425,52 @@ class MainWindow(QMainWindow):
             status=result.status,
             message=result.message,
         ))
-        self._update_stats()
+        self._accumulate_stats(result)
 
     def _on_progress(self, done: int, total: int) -> None:
         self.progress.setValue(done)
         self.progress_label.setText(f"已处理 {done} / {total}")
 
     def _on_finished(self) -> None:
+        self._running = False
+        self._set_editing_enabled(True)
         self.act_start.setEnabled(True)
         self.act_cancel.setEnabled(False)
-        self._update_stats()
         self._info("处理结束")
 
+    def _set_editing_enabled(self, enabled: bool) -> None:
+        """处理期间禁止增删列表，避免行号被复用后结果写错行。"""
+        self.act_add.setEnabled(enabled)
+        self.act_dir.setEnabled(enabled)
+        self.act_clear.setEnabled(enabled)
+
+    # -- 统计 -------------------------------------------------------------
+    def _reset_stats(self) -> None:
+        self._processed = 0
+        self._success = 0
+        self._saved = 0
+        self._original = 0
+        self._render_stats()
+
+    @staticmethod
+    def _counts(result) -> bool:
+        return (
+            result.status not in ("", STATUS_PENDING)
+            and result.status != status.SKIPPED_NOT_IMAGE
+        )
+
+    def _accumulate_stats(self, result) -> None:
+        """增量累计单个结果，避免每完成一个文件就全表扫描。"""
+        if self._counts(result):
+            self._processed += 1
+            self._original += result.original_size
+            self._saved += result.saved
+            if result.status == status.OK:
+                self._success += 1
+        self._render_stats()
+
     def _update_stats(self) -> None:
+        """全量重算（清空、恢复等场景使用）。"""
         processed = 0
         success = 0
         total_saved = 0
@@ -395,10 +489,17 @@ class MainWindow(QMainWindow):
             total_saved += row.saved
             if row.status == status.OK:
                 success += 1
-        percent = (total_saved / total_original * 100.0) if total_original else 0.0
+        self._processed = processed
+        self._success = success
+        self._saved = total_saved
+        self._original = total_original
+        self._render_stats()
+
+    def _render_stats(self) -> None:
+        percent = (self._saved / self._original * 100.0) if self._original else 0.0
         self.stats_label.setText(
-            f"已处理 {processed} | 成功 {success} | "
-            f"节省 {human_size(total_saved)} ({percent:.1f}%)"
+            f"已处理 {self._processed} | 成功 {self._success} | "
+            f"节省 {human_size(self._saved)} ({percent:.1f}%)"
         )
 
     # -- 对比预览 ---------------------------------------------------------
@@ -508,6 +609,15 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "选择文件夹")
         if folder:
             self.add_paths([Path(folder)])
+
+    def closeEvent(self, event) -> None:
+        """关闭窗口前停掉后台扫描，避免 QThread 随窗口析构导致崩溃。"""
+        self._scan_token += 1
+        for scanner in list(self._scanners):
+            scanner.cancel()
+            scanner.wait(5000)
+        self._scanners.clear()
+        super().closeEvent(event)
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():
