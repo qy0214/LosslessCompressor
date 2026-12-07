@@ -77,6 +77,15 @@ LosslessCompressor.exe --cli D:\photos --mode overwrite --no-ledger --threads 8
 - Windows 10 / 11 x64
 - 无需安装 Python 或运行库，发布包自带运行时
 
+## 版本迭代
+
+- **v1.0.1（2026-12-07）**
+  - JPEG 批量优化提速 **2.56×**（100 张 24MP：82.7 s → 32.3 s），压缩率保持 9.60%；
+  - PNG 默认档提速 **1.63×**（13.14 s → 8.06 s），新增档位 1 快速模式；
+  - 修复 mozjpeg 丢失 EXIF / ICC / XMP 的问题；
+  - 完成 500 张真实图库验证：500/500 成功、0 失败、元数据 0 丢失。
+- **v1.0.0（2026-12-07）**：首个开源版本，GPL-3.0-or-later；支持 PNG / JPEG / GIF / WebP / BMP / TIFF / AVIF 无损优化，以及 PNG / WebP / JPEG / AVIF / JPEG XL 格式转换。
+
 ## 许可证与出处
 
 本项目是免费开源软件，以 **GPL-3.0-or-later** 发布：
