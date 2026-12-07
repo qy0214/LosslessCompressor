@@ -41,11 +41,11 @@ SOURCE_ROOT = Path(
 )
 
 # 引擎名 -> 本机源文件
+# 注意：oxipng.exe 与 cwebp.exe 已不再分发——PNG 走 pyoxipng 轮子（进程内）、
+# WebP 编码走 Pillow，两者在源码里零引用，分发只是死重。
 SOURCES: dict[str, Path] = {
     "jpegtran.exe": SOURCE_ROOT / "jpturbo" / "bin" / "jpegtran.exe",
-    "oxipng.exe": SOURCE_ROOT / "node_modules" / "oxipng-bin" / "vendor" / "oxipng.exe",
     "gifsicle.exe": SOURCE_ROOT / "node_modules" / "gifsicle" / "vendor" / "gifsicle.exe",
-    "cwebp.exe": SOURCE_ROOT / "node_modules" / "cwebp-bin" / "vendor" / "cwebp.exe",
 }
 
 # 运行时 DLL：必须与 exe 放在同一目录，否则 exe 会因缺少依赖而无法启动

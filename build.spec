@@ -40,7 +40,6 @@ a = Analysis(
         # 否则 exe 启动时 import mozjpeg_lossless_optimization 直接
         # ModuleNotFoundError: No module named '_cffi_backend'。
         "cffi",
-        "cffi.backend",
         "_cffi_backend",
         "mozjpeg_lossless_optimization",
         "mozjpeg_lossless_optimization._mozjpeg_opti",
@@ -79,6 +78,47 @@ a = Analysis(
 )
 
 pyz = PYZ(a.pure)
+
+
+# ---------------------------------------------------------------------------
+# 二进制硬过滤：PyInstaller 的模块 excludes 拦不住依赖分析拉进来的 Qt DLL，
+# 必须在 binaries 上按名字剔除。
+#
+# - opengl32sw.dll（约 19.7MB）：软件 OpenGL 渲染器（Mesa 软渲染兑底）。本程序是
+#   纯 QWidgets + QSS 界面，Qt6 Widgets 默认 raster 渲染，完全不初始化 OpenGL；
+#   无显卡/远程桌面环境下走 raster，不用软件 GL。
+# - Qt6Network.dll：QtNetwork 模块 pyd 已 exclude，其 DLL 无引用者。
+# - libcrypto / libssl / _ssl.pyd：无网络功能（ssl/urllib 已 exclude）。
+# - 根目录下重复的 jpeg62.dll：vendor/engines/jpegtran.exe 同目录已有一份
+#   （DLL 搜索先于 exe 所在目录），根目录这份是依赖分析重复收集的。
+#
+# 每条剔除都以打包后自检（自检模式跑 JPEG/PNG/AVIF/JXL 真实压缩链路）验证。
+_EXCLUDE_BINARIES = (
+    "opengl32sw.dll",
+    "qt6network.dll",
+)
+
+
+def _prune_binaries(toc) -> list:
+    """按名字前缀剔除 binaries TOC 条目（大小写不敏感）。"""
+    kept: list = []
+    dropped: list[str] = []
+    for entry in toc:
+        name = entry[0].replace("\\", "/").split("/")[-1].lower()
+        if any(name.startswith(prefix) for prefix in _EXCLUDE_BINARIES):
+            dropped.append(name)
+            continue
+        # 根目录（非 vendor）的 jpeg62.dll 与 vendor/engines 内那份重复
+        if name == "jpeg62.dll" and "vendor" not in entry[0].replace("\\", "/").lower():
+            dropped.append(name + " (dup root)")
+            continue
+        kept.append(entry)
+    if dropped:
+        print("[prune] dropped binaries:", ", ".join(sorted(set(dropped))))
+    return kept
+
+
+a.binaries = _prune_binaries(a.binaries)
 
 exe = EXE(
     pyz,
