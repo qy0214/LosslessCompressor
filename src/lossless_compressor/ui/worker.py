@@ -97,6 +97,7 @@ class _Task(QRunnable):
         use_ledger: bool = False,
         ledger: ProcessedLedger | None = None,
         cfg: str = "",
+        started_emit=None,
     ) -> None:
         super().__init__()
         self.index = index
@@ -110,6 +111,7 @@ class _Task(QRunnable):
         self.fmt = fmt
         self.quality = quality
         self._emit = emit
+        self._started_emit = started_emit
         self._lock = lock
         self._large_lock = large_lock
         self._batch = batch
@@ -118,6 +120,10 @@ class _Task(QRunnable):
         self._cfg = cfg
 
     def run(self) -> None:
+        # 实时状态：任务真正开始处理前先亮灯。emit 是跨线程 Signal，
+        # 排队投递到主线程，不涉及锁，放在 try 外安全。
+        if self._started_emit is not None:
+            self._started_emit(self.index)
         # 顶层兜底：任何异常都不能逃出 run()，
         # 否则 _on_file_done 不会被调用，整批的 inflight 降不到 0，
         # finished 永不发出，界面会永久卡在“处理中”。
@@ -256,11 +262,13 @@ class CompressWorker(QObject):
     """后台批量处理。
 
     信号：
+        file_started(int)       行号：任务开始处理时发出（实时状态展示）
         file_done(int, object)  行号, FileResult
         progress(int, int)      已完成数, 总数
         finished()              当前批次结束（含被取消）时发出，且至多一次
     """
 
+    file_started = Signal(int)
     file_done = Signal(int, object)
     progress = Signal(int, int)
     finished = Signal()
@@ -350,6 +358,7 @@ class CompressWorker(QObject):
                 use_ledger,
                 self._ledger,
                 cfg,
+                started_emit=self.file_started.emit,
             )
             self._pool.start(task)
 

@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import enum
+import hashlib
 import os
 import shutil
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +18,13 @@ class OutputMode(enum.Enum):
     OVERWRITE = "overwrite"
     TO_DIRECTORY = "to_directory"
     OVERWRITE_WITH_BACKUP = "overwrite_with_backup"
+
+
+# 平铺输出（root=None）时，不同目录的同名文件会解析到同一目标路径。
+# 检测到「目标已存在且内容不同」时自动改名，用锁把「检测 -> 写入」
+# 串行化，否则两个同名任务并发时都检测不到冲突（TOCTOU）。
+# 锁只覆盖写盘段（毫秒~几十毫秒），压缩才是瓶颈，吞吐不受影响。
+_NAME_LOCK = threading.Lock()
 
 
 def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
@@ -101,8 +110,40 @@ def _replace_with_retry(tmp_name: str, target: Path, attempts: int = 20) -> None
             last = exc
             time.sleep(delay)
             delay = min(delay * 2, 0.2)
-    assert last is not None
-    raise last
+    # 不用 assert：python -O 会剥掉 assert，这里必须始终抛出真实原因
+    raise last if last is not None else OSError(f"原子重命名失败: {tmp_name}")
+
+
+def _sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _resolve_name_collision(target: Path, produced: bytes) -> Path:
+    """平铺输出的同名冲突处理。
+
+    目标已存在且内容与产物相同 => 重跑，直接覆盖（无害）；
+    目标已存在且内容不同 => 另一个文件的真实产物，绝不能覆盖：
+    自动改成 <stem>-1.<ext>、<stem>-2.<ext>… 直到无冲突。
+    必须在 _NAME_LOCK 内调用（与写入段串行，消除 TOCTOU）。
+    """
+    produced_sha = hashlib.sha256(produced).hexdigest()
+    candidate = target
+    serial = 0
+    while candidate.is_file():
+        try:
+            if _sha256_of(candidate) == produced_sha:
+                return candidate  # 重跑：同内容，覆盖无害
+        except OSError:
+            return candidate  # 读不了就按原路径写，失败会向上报
+        serial += 1
+        candidate = target.with_name(
+            f"{target.stem}-{serial}{target.suffix}"
+        )
+    return candidate
 
 
 def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
@@ -130,6 +171,19 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fm
         keep_times = (src_stat.st_atime_ns, src_stat.st_mtime_ns)
     except OSError:
         keep_times = None
+
+    if mode is OutputMode.TO_DIRECTORY:
+        # 平铺模式（root=None）下不同目录的同名文件解析到同一目标：
+        # 检测+改名+写入必须在锁内串行，否则并发同名任务互相覆盖。
+        with _NAME_LOCK:
+            target = _resolve_name_collision(target, data)
+            write_atomic(target, data)
+            if keep_times is not None:
+                try:
+                    os.utime(target, ns=keep_times)
+                except OSError:
+                    pass
+            return target
 
     write_atomic(target, data)
 

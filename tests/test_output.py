@@ -125,6 +125,67 @@ def test_apply_output_to_directory_keeps_source(tmp_path: Path):
     assert result.read_bytes() == b"new"
 
 
+def test_flat_output_same_name_different_content_auto_renames(tmp_path: Path):
+    """平铺输出：不同目录的同名文件内容不同，绝不能互相覆盖。"""
+    a = tmp_path / "d1" / "photo.png"
+    b = tmp_path / "d2" / "photo.png"
+    a.parent.mkdir(parents=True)
+    b.parent.mkdir(parents=True)
+    a.write_bytes(b"source-a")
+    b.write_bytes(b"source-b")
+    dst = tmp_path / "out"
+
+    first = apply_output(a, b"prod-a", dst, OutputMode.TO_DIRECTORY)
+    second = apply_output(b, b"prod-b", dst, OutputMode.TO_DIRECTORY)
+
+    assert first != second
+    assert first.read_bytes() == b"prod-a"
+    assert second.read_bytes() == b"prod-b"
+    assert first.name == "photo.png"
+    assert second.name == "photo-1.png"
+
+
+def test_flat_output_same_name_same_content_overwrites_in_place(tmp_path: Path):
+    """重跑同一文件时产物相同，直接覆盖原目标，不产生 -1 副本。"""
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"source")
+    dst = tmp_path / "out"
+
+    first = apply_output(src, b"same", dst, OutputMode.TO_DIRECTORY)
+    second = apply_output(src, b"same", dst, OutputMode.TO_DIRECTORY)
+
+    assert first == second
+    assert not (dst / "photo-1.png").exists()
+
+
+def test_flat_output_concurrent_same_name_never_loses_data(tmp_path: Path):
+    """并发同名产物：每个产物都必须独立存在，内容不丢。"""
+    import threading
+
+    src = tmp_path / "photo.png"
+    src.write_bytes(b"source")
+    dst = tmp_path / "out"
+    payloads = [b"payload-%02d" % i for i in range(16)]
+    results: list[Path] = []
+    errors: list[BaseException] = []
+
+    def run(payload: bytes) -> None:
+        try:
+            results.append(apply_output(src, payload, dst, OutputMode.TO_DIRECTORY))
+        except BaseException as exc:  # noqa: BLE001 - 测试要看到任何失败
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(p,)) for p in payloads]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors, errors
+    assert len(set(results)) == len(payloads)
+    assert sorted(p.read_bytes() for p in results) == sorted(payloads)
+
+
 def test_apply_output_to_directory_creates_nested_dirs(tmp_path: Path):
     src = tmp_path / "sub" / "deep" / "a.png"
     src.parent.mkdir(parents=True)
