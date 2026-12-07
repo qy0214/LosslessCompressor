@@ -370,10 +370,35 @@ def test_main_window_adds_paths_and_scans_folders_recursively(qapp, tmp_path):
     win = MainWindow()
     win.add_paths([src, tmp_path])
 
-    # 同一个文件不重复入表
-    assert _wait_rows(win, 3), win.model.rowCount()
+    # 同一个文件不重复入表；文件夹里的非图片不进入列表
+    assert _wait_rows(win, 2), win.model.rowCount()
     names = {win.model.row_at(i).path.name for i in range(win.model.rowCount())}
-    assert names == {"a.png", "b.png", "note.txt"}
+    assert names == {"a.png", "b.png"}
+    assert all(
+        win.model.row_at(i).status == "待处理" for i in range(win.model.rowCount())
+    )
+
+    win.close()
+
+
+def test_folder_scan_batches_large_directory_and_ignores_non_images(qapp, tmp_path):
+    """超过单批上限的目录也只显示图片，且批量入表不丢行。"""
+    from lossless_compressor.ui.main_window import MainWindow
+    from lossless_compressor.ui.scanner import BATCH_SIZE
+    from tests.fixtures import encode, make_image
+
+    data = encode(make_image("RGB", (16, 16)), "PNG")
+    total = BATCH_SIZE + 20
+    for index in range(total):
+        (tmp_path / f"{index:04d}.png").write_bytes(data)
+    for index in range(10):
+        (tmp_path / f"note{index}.txt").write_text("not an image", encoding="utf-8")
+
+    win = MainWindow()
+    win.add_paths([tmp_path])
+
+    assert _wait_rows(win, total), win.model.rowCount()
+    assert all(win.model.row_at(i).fmt == "png" for i in range(total))
 
     win.close()
 

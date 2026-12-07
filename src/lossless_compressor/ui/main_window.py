@@ -4,6 +4,7 @@
 """主窗口：文件列表、输出策略、进度统计与压缩前后对比。"""
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -79,9 +80,13 @@ class MainWindow(QMainWindow):
         # 布局：列宽按内容适配，末列（状态）拉伸填满窗口，避免右侧留白；
         # 行高随 QSS 的 item padding 增大，行与行之间有呼吸感。
         header = self.view.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        # 固定初始列宽，不用 ResizeToContents：后者每次插入行都会重新测量
+        # 全表内容，几万行时是 O(n²) 的界面卡顿来源。用户仍可拖动调整列宽。
+        header.setSectionResizeMode(QHeaderView.Interactive)
         header.setStretchLastSection(True)
         header.setSectionsClickable(True)
+        for column, width in enumerate((360, 70, 100, 110, 150)):
+            self.view.setColumnWidth(column, width)
         self.view.verticalHeader().setVisible(False)
         self.view.setAlternatingRowColors(True)
         self.view.setShowGrid(False)
@@ -316,7 +321,9 @@ class MainWindow(QMainWindow):
         scanner.token = self._scan_token
         self._scanners.add(scanner)
         # 连接到绑定方法：跨线程信号会排队回主线程，绝不在工作线程里改 model。
-        scanner.found.connect(self._on_scanned)
+        # 扫描结果按批回传，避免几万条单文件信号淹没主线程事件队列。
+        scanner.found_batch.connect(self._on_scanned_batch)
+        scanner.progress.connect(self._on_scan_progress)
         scanner.finished.connect(self._on_scan_finished)
         scanner.start()
 
@@ -325,21 +332,39 @@ class MainWindow(QMainWindow):
         if not isinstance(scanner, DirectoryScanner):
             return
         self._scanners.discard(scanner)
+        if scanner.token == self._scan_token and not self._running:
+            message = f"已添加 {scanner.found_count} 张图片"
+            if scanner.ignored_count:
+                message += f"，已忽略 {scanner.ignored_count} 个非图片文件"
+            self._info(message)
         scanner.deleteLater()
 
-    def _on_scanned(self, path: Path, fmt: str, size: int) -> None:
-        """后台扫描结果回到主线程：只做去重与入表，不再读磁盘。"""
+    def _on_scanned_batch(self, batch) -> None:
+        """后台扫描结果回到主线程：批量去重与入表，不再逐文件读磁盘。"""
         scanner = self.sender()
         if not isinstance(scanner, DirectoryScanner):
             return
         if scanner.token != self._scan_token or self._running:
             return
-        self._add_scanned(path, scanner.root, fmt, size)
+        self._add_scanned_batch(batch, scanner.root)
+
+    def _on_scan_progress(self, seen: int, found: int) -> None:
+        """扫描进度：大目录（尤其大量非图片）也能看到界面仍在工作。"""
+        scanner = self.sender()
+        if not isinstance(scanner, DirectoryScanner):
+            return
+        if scanner.token != self._scan_token or self._running:
+            return
+        self._info(
+            f"正在扫描 {scanner.root}：已检查 {seen} 个文件，找到 {found} 张图片"
+        )
 
     def _path_key(self, path: Path) -> str:
+        # 不用 path.resolve()：它会对每个文件做一次磁盘访问，几万张时仅去重
+        # 就足以让界面卡住。abspath + normcase 只做字符串规范化，无需 IO。
         try:
-            return str(path.resolve())
-        except OSError:
+            return os.path.normcase(os.path.abspath(os.fspath(path)))
+        except (OSError, ValueError):
             return str(path)
 
     def _root_for(self, row: ItemRow) -> Path | None:
@@ -355,24 +380,34 @@ class MainWindow(QMainWindow):
         self._add_scanned(path, root, fmt or "", size)
 
     def _add_scanned(self, path: Path, root: Path | None, fmt: str, size: int) -> None:
-        # 同一个文件不重复入表（重复处理会二次改写同一文件）
-        key = self._path_key(path)
-        if key in self._known_paths:
-            return
-        self._known_paths.add(key)
-        self._roots[key] = root
+        self._add_scanned_batch([(path, fmt, size)], root)
 
-        if not fmt:
-            # 非图片绝不进入压缩流程，只标记跳过
-            self.model.add_row(ItemRow(
-                path=path, fmt="", original_size=size, new_size=size, saved=0,
-                status=status.SKIPPED_NOT_IMAGE, message="已跳过（非图片）",
-            ))
-        else:
-            self.model.add_row(ItemRow(
-                path=path, fmt=fmt, original_size=size, new_size=size, saved=0,
-                status=STATUS_PENDING, message="",
-            ))
+    def _add_scanned_batch(
+        self, batch, root: Path | None
+    ) -> None:
+        """把一批扫描结果并入列表：整批只发一次插入信号。"""
+        rows: list[ItemRow] = []
+        for path, fmt, size in batch:
+            # 同一个文件不重复入表（重复处理会二次改写同一文件）
+            key = self._path_key(path)
+            if key in self._known_paths:
+                continue
+            self._known_paths.add(key)
+            self._roots[key] = root
+
+            if not fmt:
+                # 直接添加的单个非图片：不进入压缩流程，只标记跳过。
+                # 文件夹扫描已在后台过滤掉非图片，不会走到这里。
+                rows.append(ItemRow(
+                    path=path, fmt="", original_size=size, new_size=size, saved=0,
+                    status=status.SKIPPED_NOT_IMAGE, message="已跳过（非图片）",
+                ))
+            else:
+                rows.append(ItemRow(
+                    path=path, fmt=fmt, original_size=size, new_size=size, saved=0,
+                    status=STATUS_PENDING, message="",
+                ))
+        self.model.add_rows(rows)
 
     def clear_list(self) -> None:
         if self._running:
