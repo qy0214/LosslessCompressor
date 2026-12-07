@@ -88,6 +88,8 @@ class ProcessedLedger:
         self.path = Path(path) if path else default_ledger_path()
         self._lock = threading.Lock()
         self._index: dict[tuple[str, str], LedgerEntry] = {}
+        # 索引里一条记录会占两个键（输入/输出哈希），len() 必须按记录数计。
+        self._records = 0
         self._fh = None
         self._loaded = False
 
@@ -116,6 +118,7 @@ class ProcessedLedger:
                         cfg = str(obj.get("cfg", ""))
                         self._index.setdefault((cfg, entry.input_sha), entry)
                         self._index.setdefault((cfg, entry.output_sha), entry)
+                        self._records += 1
             except FileNotFoundError:
                 pass
             except OSError:
@@ -130,7 +133,7 @@ class ProcessedLedger:
 
     def __len__(self) -> int:
         with self._lock:
-            return len(self._index)
+            return self._records
 
     # -- 记录 -------------------------------------------------------------
     def record(self, cfg: str, input_sha: str, output_sha: str, path, saved: int) -> None:
@@ -151,6 +154,7 @@ class ProcessedLedger:
         with self._lock:
             self._index.setdefault((cfg, input_sha), entry)
             self._index.setdefault((cfg, output_sha), entry)
+            self._records += 1
             if self._fh is None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self._fh = self.path.open("a", encoding="utf-8")
@@ -179,6 +183,7 @@ class ProcessedLedger:
         """清空账本（删除文件并重置内存索引）。"""
         with self._lock:
             self._index.clear()
+            self._records = 0
             if self._fh is not None:
                 self._fh.close()
                 self._fh = None

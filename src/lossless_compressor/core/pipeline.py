@@ -168,10 +168,20 @@ def process_file(
     path = Path(path)
     fmt = fmt or detect_format(path)
     if fmt is None:
-        size = path.stat().st_size
-        return FileResult(path, "", size, size, 0, status.SKIPPED_NOT_IMAGE, "已跳过（非图片）")
+        # detect_format 会吞掉 OSError；文件可能在此刻已被删除/锁定，
+        # stat 必须自己兜底，否则 process_file 会违反「失败也返回 FileResult」的契约。
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        return FileResult(path, "", size, size, 0, status.SKIPPED_NOT_IMAGE, "已跳过（非图片或无法读取）")
 
-    original = path.read_bytes()
+    try:
+        original = path.read_bytes()
+    except OSError as exc:
+        return FileResult(
+            path, fmt, 0, 0, 0, status.FAILED, f"读取失败: {exc}"
+        )
     original_size = len(original)
     input_sha256 = sha256_bytes(original) if want_hashes else None
 

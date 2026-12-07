@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .detect import FORMAT_EXTENSIONS, detect_format
@@ -22,13 +23,57 @@ class OutputMode(enum.Enum):
 
 # 平铺输出（root=None）时，不同目录的同名文件会解析到同一目标路径。
 # 检测到「目标已存在且内容不同」时自动改名，用锁把「检测 -> 写入」
-# 串行化，否则两个同名任务并发时都检测不到冲突（TOCTOU）。
-# 锁只覆盖写盘段（毫秒~几十毫秒），压缩才是瓶颈，吞吐不受影响。
+# 串行化，否则并发时都检测不到冲突（TOCTOU）。_NAME_LOCK 负责同进程线程，
+# _output_lock 再叠加 OS 文件锁覆盖多进程；锁只覆盖写盘段，吞吐不受影响。
 _NAME_LOCK = threading.Lock()
 
-# 备份写入同样需要串行化：多个任务/重跑同时把同一源文件复制到同一备份目录时，
-# 「检测是否存在 -> 选名 -> 复制」必须原子化，否则会互相覆盖首份原始备份。
-_BACKUP_LOCK = threading.Lock()
+
+def _lock_path_for(directory: Path) -> Path:
+    """同一输出目录在所有进程间共享一把锁；锁文件放在临时目录，不污染输出。"""
+    key = hashlib.sha256(
+        str(Path(directory).resolve()).replace("\\", "/").lower().encode("utf-8")
+    ).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"lossless-compressor-{key}.lock"
+
+
+@contextmanager
+def _output_lock(directory: Path):
+    """进程内 + 跨进程的输出目录锁。
+
+    只用 threading.Lock 挡不住两个 CLI 进程同时向同一 --dst 平铺输出：
+    「检测同名 -> 改名 -> 写入」仍会交错。这里再叠加一把操作系统文件锁，
+    进程崩溃时由系统自动释放。
+    """
+    with _NAME_LOCK:
+        lock_path = _lock_path_for(directory)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+b")
+        try:
+            if fh.seek(0, os.SEEK_END) == 0:
+                fh.write(b"\x00")
+                fh.flush()
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            else:  # pragma: no cover - 产品目标是 Windows，保留 POSIX 可测性
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                try:
+                    fh.seek(0)
+                    if os.name == "nt":
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:  # pragma: no cover
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+        finally:
+            fh.close()
 
 
 def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
@@ -188,7 +233,7 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fm
             backup_dir = src_path.parent / "_backup"
         backup_dir = Path(backup_dir)
         backup_dir.mkdir(parents=True, exist_ok=True)
-        with _BACKUP_LOCK:
+        with _output_lock(backup_dir):
             backup_path = _backup_destination(src_path, backup_dir)
             if backup_path is not None:
                 shutil.copy2(src_path, backup_path)
@@ -205,7 +250,7 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fm
     if mode is OutputMode.TO_DIRECTORY:
         # 平铺模式（root=None）下不同目录的同名文件解析到同一目标：
         # 检测+改名+写入必须在锁内串行，否则并发同名任务互相覆盖。
-        with _NAME_LOCK:
+        with _output_lock(target.parent):
             target = _resolve_name_collision(target, data)
             write_atomic(target, data)
             if keep_times is not None:

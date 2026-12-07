@@ -95,8 +95,8 @@ def test_cli_returns_1_when_a_file_fails(tmp_path: Path):
     """至少一个文件失败时退出码必须是 1（供计划任务判断），不能默默返回 0。"""
     src = tmp_path / "in"
     src.mkdir()
-    # 以 BM 开头但不是合法位图：会被识别为 bmp 然后解析失败。
-    (src / "broken.bmp").write_bytes(b"BM" + b"\x00" * 30)
+    # PNG 魔数正确但内容损坏：会被识别为 png，再在解码阶段失败。
+    (src / "broken.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 40)
     ledger = tmp_path / "ledger.jsonl"
 
     r = _run_cli([str(src), "--mode", "overwrite"], ledger)

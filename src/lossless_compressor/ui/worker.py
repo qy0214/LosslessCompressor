@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
@@ -184,13 +185,20 @@ class _Task(QRunnable):
                 and result.input_sha256
                 and result.output_sha256
             ):
-                self._ledger.record(
-                    self._cfg,
-                    result.input_sha256,
-                    result.output_sha256,
-                    self.path,
-                    result.saved,
-                )
+                # 账本只是「下次可跳过」的优化：写失败不能让已成功落盘的文件
+                # 变成失败行，否则报告与磁盘真实状态矛盾。
+                try:
+                    self._ledger.record(
+                        self._cfg,
+                        result.input_sha256,
+                        result.output_sha256,
+                        self.path,
+                        result.saved,
+                    )
+                except OSError as exc:
+                    warning = f"账本未写入（文件已成功处理）: {exc}"
+                    message = f"{result.message}；{warning}" if result.message else warning
+                    result = replace(result, message=message)
             return result
         finally:
             if large_acquired and self._large_lock is not None:

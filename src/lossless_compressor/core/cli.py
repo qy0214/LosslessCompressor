@@ -187,7 +187,15 @@ def run_cli(argv: list[str]) -> int:
             )
         if use_ledger and content_sha and result.status == status.OK:
             out_sha = getattr(result, "output_sha256", None)
-            ledger.record(cfg, content_sha, out_sha or content_sha, path, result.saved)
+            try:
+                ledger.record(cfg, content_sha, out_sha or content_sha, path, result.saved)
+            except OSError as exc:
+                # 账本写失败不影响已经落盘的产物；只提示，不把成功记为失败。
+                with lock:
+                    print(
+                        f"\n[警告] 账本未写入（文件已成功处理）: {path}: {exc}",
+                        file=sys.stderr,
+                    )
         with lock:
             results[path] = result
             done_count += 1

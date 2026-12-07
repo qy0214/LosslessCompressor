@@ -42,6 +42,30 @@ _FTYP_BRANDS = {
 }
 
 
+# BMP 的 DIB 头大小（BITMAPCOREHEADER / INFOHEADER / V4 / V5 等）。
+_BMP_DIB_SIZES = frozenset({12, 40, 52, 56, 64, 108, 124})
+
+
+def _looks_like_bmp(head: bytes) -> bool:
+    """``BM`` 只有两个字节，纯文本也会撞上；补最小结构校验。
+
+    合法 BMP 至少要有 26 字节头：保留字段为 0、DIB 头大小属于已知集合、
+    像素偏移 >= 14，且（若文件头声明了大小）不小于像素偏移。
+    """
+    if len(head) < 26 or head[:2] != b"BM":
+        return False
+    if head[6:10] != b"\x00\x00\x00\x00":
+        return False
+    file_size = int.from_bytes(head[2:6], "little")
+    off_bits = int.from_bytes(head[10:14], "little")
+    dib_size = int.from_bytes(head[14:18], "little")
+    if dib_size not in _BMP_DIB_SIZES or off_bits < 14:
+        return False
+    if file_size and (file_size < 26 or file_size < off_bits):
+        return False
+    return True
+
+
 def detect_format(path: Path | str) -> str | None:
     """读取文件头判定格式。非图片或无法判定时返回 None。"""
     try:
@@ -65,7 +89,7 @@ def detect_format(path: Path | str) -> str | None:
         return "jpeg"
     if head[:6] in (b"GIF87a", b"GIF89a"):
         return "gif"
-    if head[:2] == b"BM":
+    if _looks_like_bmp(head):
         return "bmp"
     if head[:4] in (b"II*\x00", b"MM\x00*"):
         return "tiff"

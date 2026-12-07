@@ -3,7 +3,7 @@
 日期：2026-12-07 ｜ 分支：`main` @ `2eab5c2`
 范围：`src/lossless_compressor/`（全部模块）、`tests/`、`README.md`、打包/CLI 契约
 基线：`231 passed, 2 skipped`（`.venv` 内，`QT_QPA_PLATFORM=offscreen`）
-状态：审计取证完成；P0/P1 已修复并复验，P2/P3 留待后续（见第七节）
+状态：审计取证完成；BUG-1..9 已全部修复并复验（见第七节）
 
 ---
 
@@ -238,29 +238,33 @@
 
 ---
 
-## 七、修复与复验（同日，P0/P1）
+## 七、修复与复验（同日，P0/P1/P2/P3 全部修复）
 
-按用户选择修复了 P0/P1，并补齐对应回归测试与两个变异缺口：
+按用户选择先修 P0/P1，随后继续完成 P2/P3，并补齐对应回归测试与两个变异缺口：
 
 | 缺陷 | 修复位置 | 回归测试 | 复验结果 |
 |---|---|---|---|
 | BUG-1 TIFF 丢 DPI | `engines/raster.py`：`load()` 前读 `tag_v2`，用 `tiffinfo` 带回 282/283/296 等；不写回 274（Pillow 已烘焙方向） | `test_tiff_optimization_keeps_dpi_and_visual_orientation` | `dpi=(300,300)`，解码像素/尺寸一致 |
 | BUG-2 PNG→JXL 丢元数据 | `convert.py` 传 `src_meta`；`jxl.py` 容器模式 + 注入 Exif/xml 盒，回读容器与 `djxl --icc_out` 校验 | `test_png_to_jxl_preserves_exif_and_xmp` | EXIF/XMP 容器内逐字节一致，ICC 往返一致 |
 | BUG-3 PNG/WebP 丢 XMP | `metadata.py`：PNG iTXt 读写；`pillow_kwargs(include_xmp)` | `test_jpeg_to_png_keeps_xmp`、`test_jpeg_to_webp_keeps_xmp`、`test_png_xmp_survives_png_to_png` | 均通过 |
-| BUG-4 备份被二次覆盖 | `output.py`：`_backup_destination` + `_BACKUP_LOCK`，同内容不重复备份 | `test_backup_second_run_does_not_overwrite_first_backup`、`test_backup_does_not_duplicate_identical_content` | 首份 `ORIGINAL` 保留，第二份为 `a-1.png` |
+| BUG-4 备份被二次覆盖 | `output.py`：`_backup_destination` + 进程内/跨进程 `_output_lock`，同内容不重复备份 | `test_backup_second_run_does_not_overwrite_first_backup`、`test_backup_does_not_duplicate_identical_content` | 首份 `ORIGINAL` 保留，第二份为 `a-1.png` |
+| BUG-5 账本失败误报 | `cli.py`、`ui/worker.py`：`record()` 的 `OSError` 只告警，不改变成功状态 | `test_cli_ledger_write_failure_does_not_fail_the_file` | 退出码 0、`失败 0`、stderr 有警告 |
+| BUG-6 跨进程同名冲突 | `output.py`：`_output_lock` 叠加 OS 文件锁（锁文件在临时目录） | `test_output_lock_serializes_across_processes` | 子进程阻塞到父进程释放 |
+| BUG-7 BMP 误判 | `detect.py`：`_looks_like_bmp` 校验保留字段、DIB 大小、像素偏移 | `test_text_starting_with_bm_is_not_bmp` | `BMW...` 文本不再判成 bmp |
+| BUG-8 `process_file` 契约 | `pipeline.py`：`stat`/`read_bytes` 的 `OSError` 转为 `FileResult` | `test_process_file_missing_path_returns_result_instead_of_raising`、`test_process_file_read_error_returns_failed_result` | 缺失文件返回 SKIPPED，读失败返回 FAILED |
+| BUG-9 `__len__` 语义 | `ledger.py`：新增 `_records`，按记录数而非索引键计数 | `test_ledger_length_counts_records_not_index_keys` | 2 条记录（含 in==out）返回 2 |
 | 变异缺口：JXL 可逆性 | —（补测试） | `test_jpeg_to_jxl_rejects_non_reversible_transcode` | 变异被杀 |
 | 变异缺口：CLI 失败退出码 | —（补测试） | `test_cli_returns_1_when_a_file_fails` | 变异被杀 |
 
 复验数据：
 
-- 全量测试：`239 passed, 2 skipped`（原 231，新增 8 项）
+- 全量测试：`245 passed, 2 skipped`（原 231，新增 14 项）
 - `scripts/e2e_check.py`：通过
 - 变异测试重跑：存活从 **5/18** 降到 **4/18**；剩余 3 个（`pipeline_negative_gate_boundary`、
   `ledger_target_check_off`、`convert_avif_animation_gate_off`）经分析为等价变异或
   已有下游校验兜底，不再有「核心保证被删却无人发现」的缺口。
 
-仍未处理（P2/P3）：BUG-5 账本失败误报、BUG-6 跨进程同名冲突、BUG-7 BMP 误判、
-BUG-8 `process_file` 异常契约、BUG-9 `__len__` 语义。
+至此报告内全部 BUG-1..9 均已修复并有回归测试；无遗留项。
 
 ---
 
@@ -272,4 +276,4 @@ BUG-8 `process_file` 异常契约、BUG-9 `__len__` 语义。
   直接重放；关键素材为带 `exif/icc_profile/xmp` 的 JPEG、带 EXIF 的 PNG、
   带 `dpi + Orientation` 的 LZW TIFF。
 - 基线测试：`.\.venv\Scripts\python.exe -m pytest tests --no-cov -o addopts="" -q`
-  → `231 passed, 2 skipped`。
+  → `245 passed, 2 skipped`。
