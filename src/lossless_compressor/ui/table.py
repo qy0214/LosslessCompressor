@@ -5,9 +5,23 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtGui import QColor
+
+from ..core.report import human_size
 
 HEADERS = ("文件名", "格式", "原始大小", "压缩后大小", "节省", "状态")
 COL_NAME, COL_FMT, COL_ORIG, COL_NEW, COL_SAVED, COL_STATUS = range(6)
+
+# 状态语义色（与 QSS 主题同一套色板）：
+# 成功绿 / 失败红 / 跳过与不支持灰 / 进行中蓝。
+_STATUS_COLORS = {
+    "ok": QColor("#15803d"),
+    "failed": QColor("#dc2626"),
+    "skipped_done": QColor("#6b7280"),
+    "skipped_not_image": QColor("#6b7280"),
+    "unsupported": QColor("#92610a"),
+    "压缩中…": QColor("#2563eb"),
+}
 
 
 @dataclass
@@ -19,23 +33,6 @@ class ItemRow:
     saved: int = 0
     status: str = ""
     message: str = ""
-
-
-def human_size(num: int) -> str:
-    """把字节数格式化成人类可读字符串。
-
-    结果变大时 saved 为负数，必须保留负号，否则界面会显示「节省 -1.2 MB」
-    却看起来像正数。
-    """
-    step = 1024.0
-    sign = "-" if num < 0 else ""
-    value = float(abs(num))
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < step or unit == "GB":
-            body = f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
-            return sign + body
-        value /= step
-    return f"{sign}{value:.1f} GB"
 
 
 class FileTableModel(QAbstractTableModel):
@@ -77,6 +74,10 @@ class FileTableModel(QAbstractTableModel):
                 return row.status
         elif role == Qt.ToolTipRole:
             return row.message or row.path.name
+        elif role == Qt.ForegroundRole and index.column() == COL_STATUS:
+            # 状态语义色：成功绿 / 失败红 / 跳过与不支持灰 / 进行中蓝
+            color = _STATUS_COLORS.get(row.status)
+            return color
         return None
 
     def add_row(self, row: ItemRow) -> None:

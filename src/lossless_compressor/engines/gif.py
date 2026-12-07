@@ -29,8 +29,15 @@ def _optimize_with_gifsicle(data: bytes, level: int) -> bytes | None:
         src_path = Path(tmp) / "in.gif"
         out_path = Path(tmp) / "out.gif"
         src_path.write_bytes(data)
-        # level 1=只改文件头 2=合并相同帧 3=额外裁剪每帧
-        opt = "-O1" if level <= 1 else "-O2"
+        # 档位映射：1=快速(-O1) 2-4=标准(-O2，合并相同帧) 5+=极致(-O3，
+        # 额外做逐帧无损变换)。-O3 只做无损变换，且下游有 assert_lossless
+        # 帧/像素校验兑底，优化产物更小才采纳，安全。
+        if level <= 1:
+            opt = "-O1"
+        elif level <= 4:
+            opt = "-O2"
+        else:
+            opt = "-O3"
         try:
             result = run_hidden(
                 [exe, opt, str(src_path), "-o", str(out_path)], timeout=120

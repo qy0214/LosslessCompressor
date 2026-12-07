@@ -830,3 +830,168 @@ def test_main_window_reports_no_pending_before_missing_directory(qapp, tmp_path)
     assert warnings == ["没有待处理的文件"]
 
     win.close()
+
+
+def test_main_window_export_report_after_batch(qapp, tmp_path, monkeypatch):
+    """批次结束后「导出报告」可用，导出的 Markdown 含全部行与汇总。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src_ok = tmp_path / "ok.png"
+    _write_png_bytes(src_ok, size=(96, 96))
+    src_bad = tmp_path / "broken.txt"
+    src_bad.write_bytes(b"not an image")
+
+    win = MainWindow()
+    win.add_paths([src_ok, src_bad])
+
+    # 批次开始前不可导出
+    assert win.act_export.isEnabled() is False
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    # 批次结束后有结果行即可导出（含失败/跳过行）
+    assert win.act_export.isEnabled() is True
+
+    target = tmp_path / "report.md"
+    monkeypatch.setattr(
+        "lossless_compressor.ui.main_window.QFileDialog.getSaveFileName",
+        lambda *a, **k: (str(target), "Markdown (*.md)"),
+    )
+    win._on_export_report()
+
+    text = target.read_text(encoding="utf-8")
+    assert "# 无损压缩批次报告" in text
+    assert "ok.png" in text and "broken.txt" in text
+    assert "## 汇总" in text and "## 逐文件明细" in text
+    # 非图片跳过行在报告中有标注
+    assert "非图片" in text
+
+    # 清空列表后导出不可用
+    win.clear_list()
+    assert win.act_export.isEnabled() is False
+
+
+def test_main_window_export_report_after_batch(qapp, tmp_path, monkeypatch):
+    """批次结束后「导出报告」可用，导出的 Markdown 含全部行与汇总。"""
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src_ok = tmp_path / "ok.png"
+    _write_png_bytes(src_ok, size=(96, 96))
+    src_bad = tmp_path / "broken.txt"
+    src_bad.write_bytes(b"not an image")
+
+    win = MainWindow()
+    win.add_paths([src_ok, src_bad])
+
+    # 批次开始前不可导出
+    assert win.act_export.isEnabled() is False
+
+    fin = _spy(win.worker.finished)
+    win.start()
+    assert _wait_for(fin, 20000), "finished 未在超时内发出"
+    _pump_row(win, 0)
+
+    # 批次结束后有结果行即可导出（含失败/跳过行）
+    assert win.act_export.isEnabled() is True
+
+    target = tmp_path / "report.md"
+    monkeypatch.setattr(
+        "lossless_compressor.ui.main_window.QFileDialog.getSaveFileName",
+        lambda *a, **k: (str(target), "Markdown (*.md)"),
+    )
+    win._on_export_report()
+
+    text = target.read_text(encoding="utf-8")
+    assert "# 无损压缩批次报告" in text
+    assert "ok.png" in text and "broken.txt" in text
+    assert "## 汇总" in text and "## 逐文件明细" in text
+    # 非图片跳过行在报告中有标注
+    assert "非图片" in text
+
+    # 清空列表后导出不可用
+    win.clear_list()
+    assert win.act_export.isEnabled() is False
+
+
+def test_debug_rows_after_batch(qapp, tmp_path):
+    """临时调试：批次后行的状态。"""
+    src_ok = tmp_path / "ok.png"
+    _write_png_bytes(src_ok)
+    src_bad = tmp_path / "broken.txt"
+    src_bad.write_bytes(b"not an image")
+
+    from lossless_compressor.ui.main_window import MainWindow
+
+    win = MainWindow()
+    win.add_paths([src_ok, src_bad])
+    print("\nAFTER ADD:", win.model.rowCount(), flush=True)
+    for i in range(win.model.rowCount()):
+        r = win.model.row_at(i)
+        print("  row", i, r.path.name, repr(r.status), flush=True)
+
+    fin = _spy(win.worker.finished)
+    fd = _spy(win.worker.file_done)
+    pg = _spy(win.worker.progress)
+    win.start()
+    assert _wait_for(fin, 20000), "timeout"
+
+    import time as _t
+    deadline = _t.monotonic() + 3
+    from PySide6.QtWidgets import QApplication
+    while _t.monotonic() < deadline:
+        QApplication.instance().processEvents()
+        _t.sleep(0.01)
+    print("SPY file_done:", fd.count(), "progress:", pg.count(), "finished:", fin.count(), flush=True)
+    print("AFTER BATCH:", win.model.rowCount(), flush=True)
+    for i in range(win.model.rowCount()):
+        r = win.model.row_at(i)
+        print("  row", i, r.path.name, repr(r.status), flush=True)
+    print("COLLECT:", [(str(r.path), r.status) for r in win._collect_report_rows()], flush=True)
+
+
+def test_main_window_shows_running_status_mid_batch(qapp, tmp_path, monkeypatch):
+    """实时进度：任务开始时行状态变「压缩中…」，完成后被结果覆盖。"""
+    import time as _time
+
+    from lossless_compressor.ui import worker as worker_module
+    from lossless_compressor.ui.main_window import MainWindow
+
+    src = tmp_path / "a.png"
+    _write_png_bytes(src, size=(96, 96))
+
+    def slow_process_file(path, *args, **kwargs):
+        _time.sleep(0.4)  # 人为放慢：给主线程抓瞬态留窗口
+        return worker_module.process_file.__wrapped__(path, *args, **kwargs) if hasattr(
+            worker_module.process_file, "__wrapped__"
+        ) else _real_process_file(path, *args, **kwargs)
+
+    _real_process_file = worker_module.process_file
+    monkeypatch.setattr(worker_module, "process_file", slow_process_file)
+
+    win = MainWindow()
+    win.add_paths([src])
+    fin = _spy(win.worker.finished)
+    win.start()
+
+    # 批次进行中：泵事件并抓行状态
+    saw_running = False
+    from PySide6.QtWidgets import QApplication
+    deadline = _time.monotonic() + 5
+    while _time.monotonic() < deadline:
+        QApplication.instance().processEvents()
+        row = win.model.row_at(0)
+        if row is not None and row.status == "压缩中…":
+            saw_running = True
+            break
+        if fin.count():
+            break
+        _time.sleep(0.02)
+
+    assert saw_running, "批次进行中应该能看到「压缩中…」实时状态"
+
+    assert _wait_for(fin, 20000)
+    _pump_row(win, 0)
+    assert win.model.row_at(0).status == status.OK

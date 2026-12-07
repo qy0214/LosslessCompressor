@@ -106,13 +106,36 @@ def _replace_with_retry(tmp_name: str, target: Path, attempts: int = 20) -> None
 
 
 def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
-    """按策略写入结果，返回最终文件路径。"""
-    target = plan_output(src, dst_dir, mode, backup_dir, root, target_fmt)
+    """按策略写入结果，返回最终文件路径。
+
+    时间戳口径：输出文件的 mtime 沿用源文件（归档场景里 mtime 是元数据：
+    拍摄/下载时间不因压缩而改变）。覆盖模式在写入前先取源时间戳
+    （覆盖后就没了）；备份副本用 copy2，本就保留 mtime。
+    时间戳还原失败不算业务失败（只影响元数据，不影响像素）。
+    """
+    src_path = Path(src)
+    target = plan_output(src_path, dst_dir, mode, backup_dir, root, target_fmt)
     if mode is OutputMode.OVERWRITE_WITH_BACKUP:
         if backup_dir is None:
-            backup_dir = Path(src).parent / "_backup"
+            backup_dir = src_path.parent / "_backup"
         backup_dir = Path(backup_dir)
         backup_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, backup_dir / Path(src).name)
+        shutil.copy2(src_path, backup_dir / src_path.name)
+
+    # 必须在覆盖之前读源时间戳；TO_DIRECTORY 模式下源文件不会被改写，
+    # 但同样要在写盘前取好，统一一条路径。
+    try:
+        src_stat = src_path.stat()
+        # ns 级精度：浮点秒会在高位丢失纳秒，ntfs 时间戳对比会失败
+        keep_times = (src_stat.st_atime_ns, src_stat.st_mtime_ns)
+    except OSError:
+        keep_times = None
+
     write_atomic(target, data)
+
+    if keep_times is not None:
+        try:
+            os.utime(target, ns=keep_times)
+        except OSError:
+            pass
     return target

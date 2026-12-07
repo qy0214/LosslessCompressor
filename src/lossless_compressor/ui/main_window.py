@@ -1,6 +1,7 @@
 """主窗口：文件列表、输出策略、进度统计与压缩前后对比。"""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -27,6 +29,7 @@ from ..core.convert import available_targets
 from ..core.detect import detect_format
 from ..core.output import OutputMode, plan_output
 from ..core.pipeline import status
+from ..core.report import ReportRow, build_markdown_report
 from .preview import ComparisonWidget
 from .scanner import DirectoryScanner
 from .table import FileTableModel, ItemRow, human_size
@@ -34,6 +37,8 @@ from .worker import CompressWorker
 
 # 待处理行的状态文字。
 STATUS_PENDING = "待处理"
+# 正在压缩的行的状态文字（由 file_started 信号实时置入）。
+STATUS_RUNNING = "压缩中…"
 
 # 输出模式选项：(显示文字, 模式)
 OUTPUT_MODE_ITEMS = (
@@ -68,6 +73,16 @@ class MainWindow(QMainWindow):
         self.view.setModel(self.model)
         self.view.setSelectionBehavior(QTableView.SelectRows)
         self.view.doubleClicked.connect(self._on_double_click)
+        # 布局：列宽按内容适配，末列（状态）拉伸填满窗口，避免右侧留白；
+        # 行高随 QSS 的 item padding 增大，行与行之间有呼吸感。
+        header = self.view.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setStretchLastSection(True)
+        header.setSectionsClickable(True)
+        self.view.verticalHeader().setVisible(False)
+        self.view.setAlternatingRowColors(True)
+        self.view.setShowGrid(False)
+        self.view.setStyleSheet("QTableView::item { min-height: 26px; }")
 
         self._dst_dir: Path | None = None
         self._known_paths: set[str] = set()
@@ -109,6 +124,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
 
         self.worker = CompressWorker(self)
+        self.worker.file_started.connect(self._on_file_started)
         self.worker.file_done.connect(self._on_file_done)
         self.worker.progress.connect(self._on_progress)
         self.worker.finished.connect(self._on_finished)
@@ -143,6 +159,57 @@ class MainWindow(QMainWindow):
         self.act_clear = QAction("清空列表", self)
         self.act_clear.triggered.connect(self.clear_list)
         bar.addAction(self.act_clear)
+
+        self.act_export = QAction("导出报告", self)
+        self.act_export.triggered.connect(self._on_export_report)
+        # 只有批次产出过结果才可导出，避免导出一份空报告
+        self.act_export.setEnabled(False)
+        bar.addAction(self.act_export)
+
+    # -- 批次报告 ---------------------------------------------------------
+    def _collect_report_rows(self) -> list[ReportRow]:
+        """把表格里所有行（含失败/跳过）转成报告行。"""
+        rows: list[ReportRow] = []
+        for index in range(self.model.rowCount()):
+            row = self.model.row_at(index)
+            if row is None or not row.status:
+                continue
+            rows.append(
+                ReportRow(
+                    path=str(row.path),
+                    fmt=row.fmt,
+                    original_size=row.original_size,
+                    new_size=row.new_size,
+                    saved=row.saved,
+                    status=row.status,
+                    message=row.message,
+                )
+            )
+        return rows
+
+    def _on_export_report(self) -> None:
+        """把当前批次结果导出为 Markdown 报告。"""
+        rows = self._collect_report_rows()
+        if not rows:
+            self._warn("没有可导出的处理结果")
+            return
+        default_name = f"压缩报告_{self._batch_started:%Y%m%d_%H%M%S}.md"
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "导出批次报告", default_name, "Markdown (*.md);;所有文件 (*)"
+        )
+        if not filename:
+            return
+        report = build_markdown_report(
+            rows,
+            started=getattr(self, "_batch_started", None),
+            finished=datetime.now(),
+        )
+        try:
+            Path(filename).write_text(report, encoding="utf-8")
+        except OSError as exc:
+            self._warn(f"报告写入失败: {exc}")
+            return
+        self._info(f"报告已导出: {filename}")
 
     def _build_options(self) -> QWidget:
         """输出模式 / 输出目录 / 输出格式。"""
@@ -314,6 +381,8 @@ class MainWindow(QMainWindow):
         self._scanners.clear()
 
         self.model.removeRows(0, self.model.rowCount())
+        # 列表清空后旧报告无行可导
+        self.act_export.setEnabled(False)
         self._known_paths.clear()
         self._roots.clear()
         self._jobs.clear()
@@ -401,9 +470,12 @@ class MainWindow(QMainWindow):
             self._jobs[index] = (mode, dst_dir, target)
 
         self._running = True
+        self._batch_started = datetime.now()
         self._set_editing_enabled(False)
         self.act_start.setEnabled(False)
         self.act_cancel.setEnabled(True)
+        # 新批次开始：旧报告不可再导出（行状态即将被覆写）
+        self.act_export.setEnabled(False)
         self.progress.setRange(0, len(items))
         self.progress.setValue(0)
         self.progress_label.setText(f"已处理 0 / {len(items)}")
@@ -428,6 +500,21 @@ class MainWindow(QMainWindow):
         )
 
     # -- worker 信号 ------------------------------------------------------
+    def _on_file_started(self, index: int) -> None:
+        """实时状态：任务开始处理时把行标成「压缩中…」，用户能看到当前并发集合。"""
+        row = self.model.row_at(index)
+        if row is None or row.status != STATUS_PENDING:
+            return
+        self.model.update_row(index, ItemRow(
+            path=row.path,
+            fmt=row.fmt,
+            original_size=row.original_size,
+            new_size=row.new_size,
+            saved=row.saved,
+            status=STATUS_RUNNING,
+            message="",
+        ))
+
     def _on_file_done(self, index: int, result) -> None:
         self.model.update_row(index, ItemRow(
             path=result.path,
@@ -449,6 +536,22 @@ class MainWindow(QMainWindow):
         self._set_editing_enabled(True)
         self.act_start.setEnabled(True)
         self.act_cancel.setEnabled(False)
+        # 取消时未完成的任务不发 file_done，行会停在「压缩中…」；
+        # 重置为待处理，保证再次开始时能重新收集这些行。
+        for index in range(self.model.rowCount()):
+            row = self.model.row_at(index)
+            if row is not None and row.status == STATUS_RUNNING:
+                self.model.update_row(index, ItemRow(
+                    path=row.path,
+                    fmt=row.fmt,
+                    original_size=row.original_size,
+                    new_size=row.new_size,
+                    saved=row.saved,
+                    status=STATUS_PENDING,
+                    message="",
+                ))
+        # 只要批次产出过结果行（含失败/跳过），就允许导出报告
+        self.act_export.setEnabled(bool(self._collect_report_rows()))
         self._info("处理结束")
 
     def _set_editing_enabled(self, enabled: bool) -> None:

@@ -34,6 +34,19 @@ def test_gif_optimization_is_lossless():
     assert verify_lossless(src, out).frame_count == 3
 
 
+def test_gif_extreme_level_uses_o3_and_stays_lossless():
+    """极致档（level>=5）走 gifsicle -O3：逐帧无损变换，校验兑底必须通过。"""
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.gif import optimize_gif
+
+    src = make_animated_gif(frames=4)
+    out = optimize_gif(src, level=5)
+    check = verify_lossless(src, out)
+    assert check.identical is True
+    assert check.frame_count == 4
+    assert len(out) <= len(src), "优化产物不得变大"
+
+
 def test_webp_optimization_is_lossless():
     from lossless_compressor.core.verify import verify_lossless
     from lossless_compressor.engines.webp import optimize_webp
