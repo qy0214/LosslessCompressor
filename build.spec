@@ -256,12 +256,15 @@ def _copy_compliance_files() -> None:
 
     references = ROOT / "docs" / "REFERENCES.md"
     benchmark = ROOT / "docs" / "BENCHMARK.md"
+    optimization = ROOT / "docs" / "OPTIMIZATION_PLAN.md"
     docs_dir = bundle / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
     if references.is_file():
         shutil.copy2(references, docs_dir / "REFERENCES.md")
     if benchmark.is_file():
         shutil.copy2(benchmark, docs_dir / "BENCHMARK.md")
+    if optimization.is_file():
+        shutil.copy2(optimization, docs_dir / "OPTIMIZATION_PLAN.md")
 
     source_src = ROOT / "vendor" / "source"
     source_files = (
