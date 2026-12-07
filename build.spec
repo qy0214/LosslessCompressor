@@ -255,10 +255,13 @@ def _copy_compliance_files() -> None:
     shutil.copytree(licenses_src, bundle / "licenses", dirs_exist_ok=True)
 
     references = ROOT / "docs" / "REFERENCES.md"
+    benchmark = ROOT / "docs" / "BENCHMARK.md"
+    docs_dir = bundle / "docs"
+    docs_dir.mkdir(parents=True, exist_ok=True)
     if references.is_file():
-        docs_dir = bundle / "docs"
-        docs_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(references, docs_dir / "REFERENCES.md")
+    if benchmark.is_file():
+        shutil.copy2(benchmark, docs_dir / "BENCHMARK.md")
 
     source_src = ROOT / "vendor" / "source"
     source_files = (
