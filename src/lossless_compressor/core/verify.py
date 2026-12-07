@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """像素一致性校验：确保输出与输入解码后逐字节相同。
 
 比对分两层：

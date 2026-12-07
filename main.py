@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 r"""PyInstaller 打包入口 + 自检模式。
 
 为什么不用 src/lossless_compressor/app.py：

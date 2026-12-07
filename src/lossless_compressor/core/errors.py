@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """项目内异常定义。"""
 
 

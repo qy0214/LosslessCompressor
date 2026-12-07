@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """PNG 无损优化：基于 oxipng（pyoxipng 轮子）。"""
 from __future__ import annotations
 

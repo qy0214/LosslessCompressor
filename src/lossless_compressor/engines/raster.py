@@ -1,9 +1,15 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """BMP / TIFF 的无损重编码。
 
 只保留真正能安全重写的格式：
 - PSD：Pillow 没有写入器，且重写会压平图层，不能声称无损；
 - ICO：Pillow 只暴露最大的一帧，重写会改变 ICONDIR 里的尺寸集合。
   两者都交给「暂无无损优化路径」处理，避免悄悄丢数据。
+
+TIFF 标签编号与语义依据 TIFF 6.0 Specification；
+规范出处汇总见 docs/REFERENCES.md。
 """
 from __future__ import annotations
 

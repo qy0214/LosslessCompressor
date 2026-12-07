@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """命令行批量模式：与 GUI 完全共用 core 流水线与账本，不依赖 Qt。
 
 设计要点：

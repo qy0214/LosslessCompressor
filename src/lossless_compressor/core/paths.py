@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """路径解析：定位 vendor 目录，兼容源码运行、pip 安装与 PyInstaller 打包。"""
 from __future__ import annotations
 

@@ -1,7 +1,13 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """ISOBMFF（HEIF / HEIC / AVIF）容器位深解析。
 
 位深判断只认文件头里的编码配置盒，不依赖 Pillow 解码后的模式：
 Pillow 只能解出 8 位像素，源图若是 10/12 位，靠解码结果看不出精度损失。
+
+盒结构依据 ISO/IEC 14496-12（ISO Base Media File Format）；
+规范出处汇总见 docs/REFERENCES.md。
 """
 from __future__ import annotations
 

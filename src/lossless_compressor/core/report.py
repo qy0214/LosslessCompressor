@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """批次报告导出：把一次批次的逐文件结果与汇总生成为 Markdown。
 
 纯函数、不依赖 Qt：主窗口把表格行转成 ReportRow 后调用，

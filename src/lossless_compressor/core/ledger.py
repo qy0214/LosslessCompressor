@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """已处理账本：记录「某配置下某内容的文件已成功处理」，支持断点续跑与重跑跳过。
 
 设计要点：

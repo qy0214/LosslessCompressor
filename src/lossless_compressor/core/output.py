@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """输出策略：覆盖 / 输出到目录 / 覆盖并备份。写入使用原子重命名。"""
 from __future__ import annotations
 

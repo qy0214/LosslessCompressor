@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """JXL 无损转换：JPEG 字节级可逆转码与位图像素级无损编码。
 
 两条路径，校验强度不同：
@@ -6,9 +9,11 @@
   本就是 JPEG 字节的一部分，还原一致即全部保留，比像素校验更强。
   因此该路径绝不走「解码→重编码」：那会丢掉字节级可逆性。
 - 其它格式 → JXL：先经 PNG 中转（Pillow 无损保存 + XMP iTXt），cjxl 编码，
-  校验用 djxl 解回 PNG 再与中转 PNG 做像素级与元数据比对。EXIF/ICC/XMP
-  由 cjxl 从 PNG 块自动提取（v0.13 已移除 --exif/--xmp/--icc 参数）。
+  校验用 djxl 解回 PNG 再与中转 PNG 做像素级与元数据比对。cjxl 0.13 不会
+  从 PNG 搬运 EXIF/XMP，因此输出使用容器模式，由本模块把二者写入标准
+  ``Exif`` / ``xml `` 盒；ICC 由 cjxl 保留并通过 djxl --icc_out 回读校验。
 
+JXL 容器盒格式依据 ISO/IEC 18181-2；规范出处汇总见 docs/REFERENCES.md。
 cjxl/djxl 任一缺失时整体禁用（与 AVIF 的「禁用而非降级」哲学一致）：
 绝不产出有损 JXL 冒充无损。
 """

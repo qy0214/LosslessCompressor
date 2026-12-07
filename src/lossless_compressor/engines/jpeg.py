@@ -1,4 +1,7 @@
-﻿"""JPEG 无损优化：优先 libjpeg-turbo jpegtran，回退 mozjpeg wheel。"""
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""JPEG 无损优化：优先 libjpeg-turbo jpegtran，回退 mozjpeg wheel。"""
 from __future__ import annotations
 
 import subprocess

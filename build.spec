@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller 打包配置：--onedir + --noconsole 的绿色版。
 
@@ -10,18 +13,36 @@ from pathlib import Path
 ROOT = Path(SPECPATH).resolve()
 VENDOR_ENGINES = ROOT / "vendor" / "engines"
 
-# vendor/engines 下的外部引擎（jpegtran/oxipng/gifsicle/cwebp + jpeg62.dll）
-# 整体落到 bundle 的 vendor/engines 下，与 core.paths.vendor_dir() 在
-# 冻结运行时返回的 _MEIPASS/vendor/engines 对齐。
+# vendor/engines 下的外部引擎。整体落到 bundle 的 vendor/engines 下，与
+# core.paths.vendor_dir() 在冻结运行时返回的 _MEIPASS/vendor/engines 对齐。
 # jpeg62.dll 必须与 jpegtran.exe 同目录，Windows 才能在 exe 目录里加载到它。
+#
+# 发布包只带真正会被调用的引擎；oxipng/cwebp 已由 pyoxipng/Pillow 取代，
+# 不再随包分发，减少许可证义务与攻击面。
+_REQUIRED_ENGINES = (
+    "jpegtran.exe",
+    "jpeg62.dll",
+    "gifsicle.exe",
+    "avifenc.exe",
+    "cjxl.exe",
+    "djxl.exe",
+)
 if not VENDOR_ENGINES.is_dir():
     # 缺目录时必须直接失败：否则会「静默产出一个没有引擎的包」，
     # 构建不报错、打包产物却压不了任何 JPEG/GIF，属于最难发现的坏包。
     raise SystemExit(
         "构建失败：找不到外部引擎目录 vendor/engines。\n"
-        "外部引擎二进制（jpegtran + jpeg62.dll、oxipng、gifsicle、cwebp）必须随包分发，\n"
-        "缺失时打出来的包无法压缩任何 JPEG/GIF，属于静默产出坏包，因此这里直接中止构建。\n"
         "请先运行 scripts/fetch_vendor.py 或 scripts/collect_vendor.py 补齐后再构建。"
+    )
+
+_missing_engines = [
+    name for name in _REQUIRED_ENGINES if not (VENDOR_ENGINES / name).is_file()
+]
+if _missing_engines:
+    raise SystemExit(
+        "构建失败：vendor/engines 缺少以下必需文件：\n  "
+        + "\n  ".join(_missing_engines)
+        + "\n请先运行 scripts/fetch_vendor.py 或 scripts/collect_vendor.py 补齐后再构建。"
     )
 
 datas = [(str(VENDOR_ENGINES), "vendor/engines")]
@@ -191,6 +212,73 @@ def _prune_dist() -> None:
         target = pyside / "plugins" / name
         if target.is_dir():
             shutil.rmtree(target)
+
+    engines = internal / "vendor" / "engines"
+    for name in ("oxipng.exe", "cwebp.exe"):
+        stale = engines / name
+        if stale.is_file():
+            stale.unlink()
+            print(f"[prune] dropped unused engine: {name}")
+
+    _copy_compliance_files()
+
+
+def _copy_compliance_files() -> None:
+    """把许可证、第三方清单、源码提供说明与 GPL/LGPL 源码复制到发布包根目录。
+
+    许可证文件缺失时直接中止构建：不允许产出一个「看起来能发、实际不合规」
+    的发布包。源码归档是 GPL/LGPL 分发义务的一部分，缺失同样中止。
+    """
+    import shutil
+
+    dist_root = Path(globals().get("DISTPATH") or (Path(SPECPATH) / "dist"))
+    bundle = dist_root / "LosslessCompressor"
+    required = (
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md",
+        "SOURCE_OFFER.md",
+        "README.md",
+    )
+    missing = [name for name in required if not (ROOT / name).is_file()]
+    if missing:
+        raise SystemExit(
+            "构建失败：缺少许可证/第三方声明文件：\n  " + "\n  ".join(missing)
+        )
+
+    for name in required:
+        shutil.copy2(ROOT / name, bundle / name)
+
+    licenses_src = ROOT / "licenses"
+    if not licenses_src.is_dir():
+        raise SystemExit("构建失败：缺少 licenses/ 目录（第三方许可证全文）")
+    shutil.copytree(licenses_src, bundle / "licenses", dirs_exist_ok=True)
+
+    references = ROOT / "docs" / "REFERENCES.md"
+    if references.is_file():
+        docs_dir = bundle / "docs"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(references, docs_dir / "REFERENCES.md")
+
+    source_src = ROOT / "vendor" / "source"
+    source_files = (
+        "gifsicle-1.93.tar.gz",
+        "x265-4.3.tar.gz",
+        "libheif-1.23.7.tar.gz",
+        "libde265-1.1.3.tar.gz",
+        "SHA256SUMS",
+    )
+    missing_sources = [
+        name for name in source_files if not (source_src / name).is_file()
+    ]
+    if missing_sources:
+        raise SystemExit(
+            "构建失败：缺少 GPL/LGPL 对应源码，拒绝生成不合规发布包：\n  "
+            + "\n  ".join(missing_sources)
+            + "\n请先运行 scripts/fetch_sources.py 补齐 vendor/source/。"
+        )
+    shutil.copytree(source_src, bundle / "source", dirs_exist_ok=True)
+    print("[compliance] LICENSE / NOTICE / notices / licenses / source 已复制到发布包")
 
 
 def _pack_dist() -> None:

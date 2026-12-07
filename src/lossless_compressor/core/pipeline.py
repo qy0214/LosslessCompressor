@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """编排：探测 -> 优化/转换 -> 校验 -> 落盘。"""
 from __future__ import annotations
 

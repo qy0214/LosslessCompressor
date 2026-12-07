@@ -1,0 +1,26 @@
+Qt / PySide6 / shiboken6 — LGPL-3.0 notice
+==========================================
+
+LosslessCompressor 通过 PySide6-Essentials 6.12.1 使用 Qt 6.12.1。
+
+Copyright (C) The Qt Company Ltd.
+Copyright (C) PySide6 contributors.
+
+Qt 6、PySide6 与 shiboken6 以 GNU Lesser General Public License v3.0
+（LGPL-3.0）授权。完整许可证文本见同目录的 LGPL-3.0.txt，或
+https://www.gnu.org/licenses/lgpl-3.0.html
+
+对应源码（Corresponding Source）获取地址：
+
+- Qt 6.12.1:
+  https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/
+- PySide6 6.12.1 / shiboken6 6.12.1:
+  https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/
+
+发布目录中的 Qt/PySide6 动态库均为独立文件（例如 _internal/PySide6/
+下的 Qt6*.dll、pyside6.abi3.dll、shiboken6.abi3.dll），用户可以在不修改
+本项目代码的情况下替换为自己编译的兼容版本。本项目对 Qt/PySide6 仅做
+动态链接，未修改其源码。
+
+若无法从上述地址获取源码，可通过项目 Issue 页面请求；维护者将依据
+SOURCE_OFFER.md 中的三年书面承诺免费提供对应源码。

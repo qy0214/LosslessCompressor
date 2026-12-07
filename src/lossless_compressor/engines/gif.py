@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """GIF 无损优化：优先 gifsicle（正确处理多帧动画），回退 Pillow。"""
 from __future__ import annotations
 

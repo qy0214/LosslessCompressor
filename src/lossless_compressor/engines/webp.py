@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """WebP 无损优化：必须 lossless=True + exact=True。"""
 from __future__ import annotations
 

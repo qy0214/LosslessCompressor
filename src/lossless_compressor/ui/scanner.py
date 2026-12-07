@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """后台目录扫描：把递归遍历与格式探测移出 GUI 线程。
 
 几万个文件的目录如果在 GUI 线程里逐个 `stat` + 读文件头，界面会长时间冻结。

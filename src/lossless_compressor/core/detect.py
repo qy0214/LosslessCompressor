@@ -1,4 +1,11 @@
-"""通过文件魔数判定图片格式。扩展名不参与判定。"""
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""通过文件魔数判定图片格式。扩展名不参与判定。
+
+各格式魔数取自对应公开规范（PNG / JPEG / GIF / BMP / TIFF / WebP /
+ISO BMFF / JPEG XL 等），出处汇总见 docs/REFERENCES.md。
+"""
 from __future__ import annotations
 
 from pathlib import Path

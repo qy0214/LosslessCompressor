@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """格式转换内核：解码 -> 按目标格式重新编码。
 
 无损口径：目标为 png / webp / avif 时，转换结果必须与原图解码后逐字节一致，

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """主窗口：文件列表、输出策略、进度统计与压缩前后对比。"""
 from __future__ import annotations
 

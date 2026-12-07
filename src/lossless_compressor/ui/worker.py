@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """后台任务执行器：QThreadPool + QRunnable。
 
 跨线程只通过 Signal 通信：工作线程只调用 worker 的内部回调，

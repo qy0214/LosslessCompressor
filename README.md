@@ -271,72 +271,91 @@ Get-Content "$env:TEMP\lc_selftest.log"
 .\.venv\Scripts\python.exe -m pytest tests -q --no-cov
 ```
 
+## 许可
+
+本项目是**自由/开源软件**，以 **GNU General Public License v3.0 or later**
+（`GPL-3.0-or-later`）发布：
+
+- 完整许可证文本：[`LICENSE`](LICENSE)
+- 版权与授权声明：[`NOTICE`](NOTICE)
+- 第三方组件清单与出处：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- GPL/LGPL 源码提供说明：[`SOURCE_OFFER.md`](SOURCE_OFFER.md)
+- 规范与设计参考：[`docs/REFERENCES.md`](docs/REFERENCES.md)
+
+选择 GPL-3.0-or-later 的原因：发布包内含 `gifsicle` 与 `x265`（均为
+GPL-2.0-or-later），以及 Qt/PySide6、libheif、libde265（LGPL-3.0）。
+把本项目整体置于 GPL-3.0-or-later，可以最清晰地满足这些组件的兼容性与
+源码分发义务；同时仍允许任何人自由使用、修改和再分发。
+
+> 本项目不是收费软件。发布包中的第三方二进制、动态库与源码均按各自
+> 许可证分发；本项目代码不包含从这些项目复制的源码。
+
 ## 许可与第三方组件
+
+完整的组件版本、许可证、上游源码地址与许可证全文索引见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。下面只列运行时关键组件。
 
 ### Python 依赖
 
 | 组件 | 许可 | 用途 |
 |---|---|---|
-| PySide6-Essentials | LGPL-3.0 | 界面 |
-| Pillow | MIT-CMU | 编解码 |
-| pyoxipng (oxipng) | MIT | PNG 无损优化 |
-| mozjpeg-lossless-optimization | **BSD-3-Clause** | JPEG 无损优化（**可选**回退路径，缺失时只用 jpegtran 主路径） |
-| pillow-heif | **BSD-3-Clause** | HEIC/HEIF 解码 |
-| libavif (avifenc) | Apache-2.0 | AVIF 真无损（`vendor/engines/avifenc.exe`，缺失时禁用） |
-| PyInstaller | GPL-2.0-or-later（仅构建期使用，不随包分发） | 打包 |
-
-> 许可依据（来自已安装轮子的元数据，不是凭印象）：
-> `mozjpeg_lossless_optimization-1.3.3.dist-info/METADATA` → `License: BSD-3-Clause`；
-> `pillow_heif-1.9.0.dist-info/METADATA` → `License: BSD-3-Clause`
-> （同目录 `licenses/LICENSES_bundled.txt` 另行列出了 pillow-heif 随包原生库的许可）。
+| PySide6-Essentials 6.12.1 | LGPL-3.0 | 界面 |
+| Pillow 13.0.0 | MIT-CMU | 编解码 |
+| pyoxipng 9.1.1 (oxipng) | MIT | PNG 无损优化 |
+| mozjpeg-lossless-optimization 1.3.3 | **BSD-3-Clause** | JPEG 无损优化（**可选**回退路径） |
+| pillow-heif 1.9.0 | **BSD-3-Clause**（二进制轮子整体 GPL-2.0） | HEIC/HEIF 解码 |
+| PyInstaller 6.22.3 | GPL-2.0-or-later WITH Bootloader-exception | 打包与启动器 |
+| CPython 3.12.10 | PSF-2.0 | Python 运行时 |
+| OpenSSL 3.0.16 | Apache-2.0 | CPython TLS 依赖 |
 
 ### 随包分发的第三方二进制（`vendor/engines/`）
 
-| 组件 | 许可 | 来源 | 当前是否被调用 | 用途 |
+| 组件 | 版本 | 许可 | 上游源码 | 当前是否被调用 |
 |---|---|---|---|---|
-| `jpegtran.exe` + `jpeg62.dll`（libjpeg-turbo 3.2.1） | BSD-3-Clause / IJG 双许可 | `vendor/engines` | ✅ 在用 | JPEG 无损优化 |
-| `gifsicle.exe` 1.93 | **GPL-2.0-or-later** | `vendor/engines` | ✅ 在用 | GIF 无损优化 |
-| `avifenc.exe`（libavif 1.4.2） | Apache-2.0 | `vendor/engines` | ✅ 在用 | AVIF 真无损 |
-| `cjxl.exe` + `djxl.exe`（libjxl 0.13.0） | BSD-3-Clause | `vendor/engines` | ✅ 在用 | JPEG→JXL 无损转码与可逆性校验 |
-| `oxipng.exe` 8.0.0 | MIT / Apache-2.0 | `vendor/engines` | ❌ **当前未调用** | 随包备用（PNG 现在走 pyoxipng 轮子） |
-| `cwebp.exe`（libwebp 1.2.1） | BSD-3-Clause | `vendor/engines` | ❌ **当前未调用** | 随包备用（WebP 现在走 Pillow） |
+| `jpegtran.exe` + `jpeg62.dll` | libjpeg-turbo 3.2.1 | IJG + BSD-3-Clause | <https://github.com/libjpeg-turbo/libjpeg-turbo/tree/3.2.1> | ✅ 在用 |
+| `gifsicle.exe` | 1.93 | **GPL-2.0-or-later** | <https://github.com/kohler/gifsicle/tree/v1.93> | ✅ 在用 |
+| `avifenc.exe` | libavif 1.4.2 | **BSD-2-Clause** | <https://github.com/AOMediaCodec/libavif/tree/v1.4.2> | ✅ 在用 |
+| `cjxl.exe` + `djxl.exe` | libjxl 0.13.0 | BSD-3-Clause | <https://github.com/libjxl/libjxl/tree/v0.13.0> | ✅ 在用 |
 
-> ⚠️ **gifsicle 是 GPL-2.0-or-later**，随包分发会触发 GPL 的分发义务
-> （例如提供 gifsicle 对应源码与完整许可证文本）。
-> 商业分发前请确认合规方案（例如改用兼容许可的替代实现，或替换 GIF 引擎）。
+> `avifenc.exe --version` 显示其内含 libaom 3.14.1、dav1d 1.5.3、libyuv；
+> 对应许可证与源码地址见 `THIRD_PARTY_NOTICES.md`。
+>
+> **GPL/LGPL 源码义务已处理**：发布包 `source/` 目录直接附带 Gifsicle 1.93、
+> x265 4.3、libheif 1.23.7、libde265 1.1.3 的上游源码归档；
+> Qt/PySide6 的源码获取方式与三年书面承诺见 `SOURCE_OFFER.md`。
+>
+> 未使用的 `oxipng.exe`、`cwebp.exe` 不再打入发布包，减少不必要的
+> 许可证与攻击面。
 
 ### 随包分发的原生库（`dist/LosslessCompressor/_internal/`）
 
-下表是**实测产物**逐个文件核对的结果（文件大小取自 `dist/.../_internal/`，
-版本取自 DLL 的 `VersionInfo` 或轮子的 `LICENSES_bundled.txt`）。
+| 文件 | 许可 | 来源 |
+|---|---|---|
+| `libx265-*.dll`（x265 4.3） | **GPL-2.0-or-later**（另有商业许可） | pillow-heif 二进制轮子；源码见 `source/x265-4.3.tar.gz` |
+| `libheif-*.dll`（1.23.7） | LGPL-3.0 | pillow-heif 二进制轮子；源码见 `source/libheif-1.23.7.tar.gz` |
+| `libde265-*.dll`（1.1.3） | LGPL-3.0 | pillow-heif 二进制轮子；源码见 `source/libde265-1.1.3.tar.gz` |
+| `libstdc++-6-*.dll`、`libgcc_s_seh-1-*.dll` | GPL-3.0-with-GCC-exception | MinGW-w64 运行时 |
+| `libwinpthread-1-*.dll` | MIT / BSD | MinGW-w64 运行时 |
+| `libcrypto-3.dll`、`libssl-3.dll` | Apache-2.0 | CPython 3.12 运行时 |
+| `libffi-8.dll` | MIT | CPython 3.12 运行时 |
+| `python3.dll`、`python312.dll` | PSF-2.0 | CPython 3.12.10 |
+| `VCRUNTIME140*.dll` | Microsoft 可再分发运行时 | PyInstaller |
+| `_internal/PySide6/` | LGPL-3.0 | PySide6-Essentials 6.12.1 |
 
-| 文件（分发目录中） | 许可 | 来源 | 是否随包 | 用途 |
-|---|---|---|---|---|
-| `libx265-217-*.dll`（21.6 MB，x265 **4.3+1-e9b8812**） | **GPL-2.0-or-later**（x265 上游；另有商业授权） | pillow-heif 二进制轮子 | 是 | HEVC 编码（HEIC/HEIF 解码链依赖） |
-| `libheif-*.dll`（2.1 MB，libheif v1.23.7） | LGPL-3.0 | pillow-heif 二进制轮子 | 是 | HEIF 容器解析 |
-| `libde265-*.dll`（0.9 MB，libde265 v1.1.3） | LGPL-3.0 | pillow-heif 二进制轮子 | 是 | HEVC 解码 |
-| `libstdc++-6-*.dll`、`libgcc_s_seh-1-*.dll` | GPL-3.0-with-GCC-exception | pillow-heif 二进制轮子（MinGW-w64 运行时） | 是 | C++ 运行时 |
-| `libwinpthread-1-*.dll` | MIT / BSD | pillow-heif 二进制轮子（MinGW-w64 运行时） | 是 | POSIX 线程 |
-| `libcrypto-3.dll`、`libssl-3.dll`（OpenSSL **3.0.16**） | Apache-2.0 | **CPython 3.12 运行时**（`_ssl.pyd` 的依赖） | 是 | TLS（随 Python 一起打包） |
-| `libffi-8.dll` | MIT | **CPython 3.12 运行时** | 是 | FFI（随 Python 一起打包） |
-| `python3.dll`、`python312.dll`（3.12.10） | PSF License | CPython | 是 | Python 运行时 |
-| `VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`（14.42） | Microsoft Visual C++ 运行时（可再分发） | PyInstaller 收集 | 是 | C 运行时 |
-| `_pillow_heif.cp312-win_amd64.pyd` 等各轮子扩展模块 | 随各轮子（pillow-heif 为 BSD-3-Clause） | 各 Python 轮子 | 是 | — |
-| `_internal/PySide6/`（73.8 MB，135 个文件） | LGPL-3.0 | PySide6-Essentials 6.12.1 | 是 | Qt 界面运行时 |
-
-> 上表中 pillow-heif 那几行**不是我们主动捆绑的**，而是 `pillow-heif` 二进制轮子的**传递依赖**
-> （HEIC/HEIF 解码所需）。轮子自己的 `LICENSES_bundled.txt` 明确写道：
-> “License for pillow-heif binary wheels: **GPLv2**, due to base library licenses.” ——
-> 原因是它依赖的 **x265 是 GPLv2**。
->
-> ⚠️ 因此 **libx265 与 gifsicle 同属需要关注的 GPL 分发义务**：
-> 随包分发包含它们的产物，需要提供对应源码与完整许可证文本。
-> 商业分发前请做合规评估。
+> pillow-heif 轮子自带的 `LICENSES_bundled.txt` 明确写明：
+> “License for pillow-heif binary wheels: **GPLv2**, due to base library licenses.”
+> 原因是它依赖 **x265（GPLv2）**。本项目已按 GPL/LGPL 要求提供源码与许可证文本。
 
 ### 校验值清单
 
-外部引擎二进制的 sha256 校验值记录在**源码仓库内**的 `vendor/SHA256SUMS`；
-**分发目录 `dist/LosslessCompressor/` 不包含该清单**（分发包只含 exe 与 `_internal/`）。
+- 外部引擎二进制：源码仓库内 `vendor/SHA256SUMS`。
+- GPL/LGPL 对应源码归档：发布包内 `source/SHA256SUMS`（仓库内为
+  `vendor/source/SHA256SUMS`）。
+- 发布包 `.7z` 的 SHA-256 由发布页另行公布。
+
+发布包根目录还包含 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`、
+`SOURCE_OFFER.md`、`REFERENCES.md`、`licenses/` 与 `source/`，可直接随
+`LosslessCompressor/` 目录一起分发。
 
 ## 项目结构
 

@@ -1,8 +1,14 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """AVIF 引擎：需要 libavif 原生库，缺失时禁用而非降级为有损。
 
 avifenc 只是编码器，不能解码 AVIF：重编码链路必须是
 「Pillow 解码 AVIF -> 写临时 PNG -> avifenc --lossless -> 校验像素」。
 直接把 AVIF 字节喂给 avifenc 必然失败（Unsupported file format AVIF）。
+
+AVIF 容器与 AV1 编码参数依据 AVIF Specification / AV1 Specification；
+规范出处汇总见 docs/REFERENCES.md。
 """
 from __future__ import annotations
 

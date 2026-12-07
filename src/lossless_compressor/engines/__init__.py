@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """引擎包。对外暴露注册表入口。"""
 
 from .base import DEFAULT_LEVELS, Engine, EngineResult, get_engine, register

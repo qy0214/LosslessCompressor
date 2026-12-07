@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """压缩前后对比预览。
 
 Pillow 13 没有 PIL.ImageQt，PySide6 也不会隐式把 PIL 图像转成 QImage，

@@ -1,8 +1,17 @@
+# SPDX-FileCopyrightText: 2026 LosslessCompressor contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """元数据提取与携带：EXIF / ICC / XMP。
 
 像素级无损不等于元数据无损：JPEG/WebP/AVIF 重编码若丢掉 EXIF，
 照片方向（Orientation）会改变、ICC 丢失会让颜色看起来不同。这里统一
 提取这些载荷，供各编码器原样携带。
+
+规范依据（出处汇总见 docs/REFERENCES.md）：
+- PNG 3rd Edition：iTXt / eXIf / iCCP 块；
+- Adobe XMP Specification：PNG 使用 ``XML:com.adobe.xmp`` iTXt 关键字；
+- TIFF 6.0：XMP 标签 700、分辨率标签 282/283/296；
+- ICC.1：ICC 配置文件。
 """
 from __future__ import annotations
 
