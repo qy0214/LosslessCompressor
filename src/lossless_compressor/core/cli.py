@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .detect import detect_format
-from .ledger import ProcessedLedger, config_fp, default_ledger_path, sha256_bytes, should_skip
+from .ledger import ProcessedLedger, config_fp, default_ledger_path, sha256_file, should_skip
 from .output import OutputMode
 from .pipeline import process_file, status
 from .report import ReportRow, build_markdown_report
@@ -156,7 +156,7 @@ def run_cli(argv: list[str]) -> int:
 
     def work(path: Path):
         nonlocal done_count
-        content_sha = sha256_bytes(path.read_bytes()) if use_ledger else None
+        content_sha = sha256_file(path) if use_ledger else None
         if use_ledger and content_sha and should_skip(
             ledger, cfg, content_sha, path, mode, dst_dir=dst_dir, target_fmt=args.target
         ):
