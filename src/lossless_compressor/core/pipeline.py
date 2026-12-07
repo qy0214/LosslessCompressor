@@ -96,6 +96,23 @@ def _convert_file(
                 f"未通过像素校验: {check.reason}",
             )
 
+    # 转换负收益保护（仅无损跨格式）：无损转换的目的是「更小的等价物」。
+    # 产物不比源小时不写盘（实测有损 WebP→JXL 无损膨胀 3 倍），
+    # 记账为 in==out，重跑自动跳过。
+    # 同格式转换（png→png）是用户显式要目标格式，即使更大也写；
+    # 有损 JPEG 目标不是等价物承诺（GUI 已标注有损），也不拦。
+    if (
+        target != fmt
+        and target not in LOSSY_TARGETS
+        and len(produced) >= original_size
+    ):
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.OK,
+            f"转换负收益：{target} 产物 ({len(produced)} B) 不小于源文件，已保留原文件",
+            input_sha256=input_sha256,
+            output_sha256=input_sha256 if want_hashes else None,
+        )
+
     if write:
         try:
             apply_output(

@@ -530,3 +530,26 @@ def test_jp2_bpcc_bit_depth_uses_minus_one_conversion():
     jp2h = _box(b"jp2h", ihdr + bpcc)
     data = _box(b"jP  ", b"\x0d\x0a\x87\x0a") + _box(b"ftyp", b"jp2 " + b"\x00" * 4) + jp2h
     assert _jp2_bit_depth(data) == 16
+
+
+def test_conversion_negative_savings_keeps_original(tmp_path):
+    """转换负收益保护：产物不小于源时不写盘（有损 WebP→JXL 实测膨胀 3 倍）。"""
+    from lossless_compressor.core.output import OutputMode
+    from lossless_compressor.core.pipeline import process_file
+    from tests.fixtures import encode, make_image
+
+    src = tmp_path / "tiny.png"
+    data = encode(make_image("RGB", (1, 1), variant=3), "PNG")
+    src.write_bytes(data)
+    original_size = src.stat().st_size
+
+    result = process_file(
+        src, OutputMode.TO_DIRECTORY, dst_dir=tmp_path / "o", target_fmt="avif"
+    )
+    # 1x1 PNG 仅 ~70B，AVIF 容器 overhead 远大于此 => 必触发负收益保护
+    assert result.status == "ok", result.message
+    assert "负收益" in result.message, result.message
+    assert result.original_size == original_size
+    assert result.saved == 0
+    assert result.new_size == result.original_size
+    assert not (tmp_path / "o").exists() or not list((tmp_path / "o").rglob("*")),         "负收益时不得写盘"
