@@ -224,10 +224,10 @@ def _pack_dist() -> None:
     result = subprocess.run(
         [str(sevenzip), "a", "-y", "-mx=9", str(out), str(bundle / "*")],
         capture_output=True,
-        text=True,
     )
     if result.returncode != 0 or not out.is_file():
-        print("[pack] 7z 打包失败：", (result.stderr or result.stdout)[-300:])
+        detail = (result.stderr or result.stdout or b"").decode("utf-8", "replace")
+        print("[pack] 7z 打包失败：", detail[-300:])
         return
     size_mb = out.stat().st_size / 1024 / 1024
     print(f"[pack] 发布包: {out}  ({size_mb:.1f} MB)")

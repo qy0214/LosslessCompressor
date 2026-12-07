@@ -65,7 +65,8 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 > PNG 走 **pyoxipng 轮子**（`engines/png.py` 里 `import oxipng`），
 > WebP 走 **Pillow**（`engines/webp.py` 里 `save(..., lossless=True, exact=True)`），
 > JPEG 走 **`vendor/engines/jpegtran.exe`**，GIF 走 **`vendor/engines/gifsicle.exe`**，
-> AVIF 走 **`vendor/engines/avifenc.exe`**。
+> AVIF 走 **`vendor/engines/avifenc.exe`**，
+> JXL 转码走 **`vendor/engines/cjxl.exe` + `djxl.exe`**。
 > `vendor/engines/oxipng.exe` 与 `vendor/engines/cwebp.exe` **当前没有被任何代码调用**
 > （全仓 `grep cwebp` 零命中，`find_tool` 只用于 jpegtran / gifsicle / avifenc），
 > 它们是**随包备用**：保留是为了将来切换到 CLI 实现或做离线兜底，合计约 2.2MB 死重。
@@ -293,6 +294,7 @@ Get-Content "$env:TEMP\lc_selftest.log"
 | `jpegtran.exe` + `jpeg62.dll`（libjpeg-turbo 3.2.1） | BSD-3-Clause / IJG 双许可 | `vendor/engines` | ✅ 在用 | JPEG 无损优化 |
 | `gifsicle.exe` 1.93 | **GPL-2.0-or-later** | `vendor/engines` | ✅ 在用 | GIF 无损优化 |
 | `avifenc.exe`（libavif 1.4.2） | Apache-2.0 | `vendor/engines` | ✅ 在用 | AVIF 真无损 |
+| `cjxl.exe` + `djxl.exe`（libjxl 0.13.0） | BSD-3-Clause | `vendor/engines` | ✅ 在用 | JPEG→JXL 无损转码与可逆性校验 |
 | `oxipng.exe` 8.0.0 | MIT / Apache-2.0 | `vendor/engines` | ❌ **当前未调用** | 随包备用（PNG 现在走 pyoxipng 轮子） |
 | `cwebp.exe`（libwebp 1.2.1） | BSD-3-Clause | `vendor/engines` | ❌ **当前未调用** | 随包备用（WebP 现在走 Pillow） |
 
