@@ -14,8 +14,20 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 - **逐文件像素一致性校验**：每个文件压缩后都会重新解码并与原图逐字节比对，
   校验不通过就保留原文件不动，绝不会输出有损文件冒充无损。
 - **三种输出策略**：覆盖原文件 / 输出到指定目录（保留原目录结构）/ 覆盖并自动备份。
-- **格式转换**：PNG、WebP、JPEG、AVIF。
+- **已处理账本（断点续跑）**：按「内容 SHA-256 + 压缩配置」记录已成功处理的文件，
+  重复批量时自动跳过（实测重跑 13 个文件从 16s 降到 0.03s），长批次中断后重启可续跑；
+  文件被修改或换用其它压缩配置时仍会正常处理。开关在工具栏
+  「跳过已处理（断点续跑）」，默认开启。
+- **格式转换**：PNG、WebP、JPEG、AVIF、JPEG XL。
+  - **JPEG → JXL 无损转码**（cjxl 直转字节，不走重编码）：实测已优化存量
+    再省约 15%，djxl 可逐字节还原原 JPEG；转换时内建还原校验，不可逆则拒绝产出。
 - **拖拽导入**，支持文件夹递归导入。
+- **逐文件实时进度**：任务开始时行状态实时变「压缩中…」（并发集合可见），
+  状态列按语义着色（成功绿 / 失败红 / 跳过灰）。
+- **批次报告导出**：一键导出 Markdown 报告（汇总 + 逐文件明细，失败行加粗标注）。
+- **保留文件时间戳**：输出文件的 mtime 沿用源文件（归档场景里 mtime 就是元数据）。
+- **CLI 模式**：与 GUI 共享账本与流水线，可挂计划任务无人值守批量（见下文）。
+- **设置持久化**：输出模式/目录/目标格式/账本开关自动记住，下次启动免重配。
 - **PNG 任务并发**上限为 `max(1, CPU 逻辑核数 // 4)`，避免把机器压满。
 - JPEG 优先用 libjpeg-turbo `jpegtran`；mozjpeg 只是**可选**回退，
   它缺席时不影响程序启动与 jpegtran 主路径。
@@ -29,17 +41,32 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | GIF | ✅ gifsicle | — | `vendor/engines/gifsicle.exe` |
 | WebP | ✅（`lossless=True, exact=True`） | ✅ | Pillow |
 | BMP | ✅ | — | Pillow |
-| TIFF | ✅ | — | Pillow |
-| PSD | ✅ | — | Pillow |
-| ICO | ✅ | — | Pillow |
-| HEIC / HEIF | ✅ | — | `pillow-heif` |
+| TIFF | ✅（多页 TIFF 保留全部页） | — | Pillow |
+| PSD | ❌ 无（重写会压平图层） | ✅（转 PNG） | Pillow 仅解码 |
+| ICO | ❌ 无（重写会改尺寸条目集合） | ✅（转 PNG） | Pillow 仅解码 |
+| HEIC / HEIF | ❌ 无（无无损重写路径） | ✅（转 PNG / WebP） | `pillow-heif` 仅解码 |
 | AVIF | ✅（需 `vendor/engines/avifenc.exe`，缺失时禁用） | ✅ | libavif 原生库 |
+| JXL | ❌ 无（已是高压缩无损格式） | ✅ | `vendor/engines/cjxl.exe + djxl.exe`（libjxl） |
+
+> **PSD / ICO / HEIC 为什么没有无损优化**：程序**不会**用「能写出来」冒充「无损」。
+> - **PSD**：Pillow 没有 PSD 写入器，且任何重写都会压平图层结构；
+> - **ICO**：Pillow 只暴露最大的一帧，重写会改变 ICONDIR 里的尺寸集合（多尺寸图标会丢图）；
+> - **HEIC / HEIF**：没有可靠的无损重写路径（10/12 位 HEIC 会被静默截断成 8 位）。
+>
+> **JPEG → JXL 是转码而不是重编码**：cjxl 直接吃 JPEG 字节，jbrd 框保留原始
+> 数据，djxl 能逐字节还原原 JPEG（EXIF/ICC/XMP 本就是 JPEG 字节的一部分）。
+> 转换时内建还原校验：还原结果与输入逐字节不一致则拒绝产出。
+> 注意：浏览器对 JXL 支持有限，看图工具需装 JXL 扩展或用 XnView/IrfanView 等。
+>
+> 这三种格式会被标记为「**不支持**」，**原文件一个字节都不会动**；
+> 需要的话请用**格式转换**把它们导出成 PNG。
 
 > **当前代码实际调用的是哪条实现**：
 > PNG 走 **pyoxipng 轮子**（`engines/png.py` 里 `import oxipng`），
 > WebP 走 **Pillow**（`engines/webp.py` 里 `save(..., lossless=True, exact=True)`），
 > JPEG 走 **`vendor/engines/jpegtran.exe`**，GIF 走 **`vendor/engines/gifsicle.exe`**，
-> AVIF 走 **`vendor/engines/avifenc.exe`**。
+> AVIF 走 **`vendor/engines/avifenc.exe`**，
+> JXL 转码走 **`vendor/engines/cjxl.exe` + `djxl.exe`**。
 > `vendor/engines/oxipng.exe` 与 `vendor/engines/cwebp.exe` **当前没有被任何代码调用**
 > （全仓 `grep cwebp` 零命中，`find_tool` 只用于 jpegtran / gifsicle / avifenc），
 > 它们是**随包备用**：保留是为了将来切换到 CLI 实现或做离线兜底，合计约 2.2MB 死重。
@@ -80,6 +107,23 @@ Pillow 自带的 AVIF 支持**没有**无损编码能力，用它只能产出有
 > 只有**格式转换到 JPEG** 是有损的，UI 里已明确标注「JPEG（有损）」，
 > 且该路径不做像素一致性校验。
 
+### 元数据（EXIF / ICC / XMP）
+
+像素一致不等于「文件看起来一样」：**EXIF 里的 Orientation 决定照片朝哪边摆，
+ICC 决定颜色**。丢掉它们，用户看到的就是「照片方向反了 / 颜色变了」，
+即使像素字节完全一致。
+
+因此程序对元数据有明确要求：
+
+- **同格式优化**：候选结果若丢失或改变了原始的 EXIF / ICC / XMP，**直接弃用该候选**；
+- **JPEG**：优先用 `jpegtran -copy all` 保留标记，失败时回退到不复制标记的参数
+  （此时元数据校验不通过，结果等同「保留原文件」）；
+- **WebP / PNG / AVIF 转换**：显式透传 `exif` / `icc_profile` / `xmp`；
+- **动画转 JPEG**：JPEG 承载不了动画，**只保留第一帧**，结果消息里会明确提示。
+
+另外，**位深与尺寸也参与校验**：16 位图被截断成 8 位、或者 1×2 被写成 2×1
+（像素字节数相同）都会被判定为不一致，不会被误报成「无损」。
+
 ## 使用
 
 1. 双击 `LosslessCompressor.exe`。
@@ -98,22 +142,63 @@ Pillow 自带的 AVIF 支持**没有**无损编码能力，用它只能产出有
 
 格式转换**不能**覆盖原文件，选了目标格式后程序会自动切换到「输出到新目录」。
 
+## 已处理账本（断点续跑）
+
+批量处理完成后，每个成功文件都会以「内容 SHA-256 + 配置指纹」记入账本：
+
+- **重跑跳过**：再次批量相同文件（同配置）时直接跳过，不浪费算力
+  （实测：13 个已处理文件重跑从 16s 降到 0.03s，几十万张规模的无效重算完全避免）；
+- **断点续跑**：取消或崩溃后重启，未完成的文件继续处理，已完成的自动跳过；
+- **自动失效**：文件内容被修改、或换了档位/目标格式/质量/输出目录，
+  都会重新处理（配置指纹参与记账，更深的档位仍会重新尝试）；
+- **目录模式防漏产**：跳过前会验证目标产物真实存在且内容一致，
+  同内容重复文件在目录模式下各自产出，不会因内容命中而漏写；
+- **安全写入**：账本为 JSONL 追加式，每完成一个文件落一行，崩溃最多丢最后一行；
+
+账本位置：`%LOCALAPPDATA%\\LosslessCompressor\\processed_ledger.jsonl`
+（可用环境变量 `LOSSLESS_COMPRESSOR_LEDGER` 重定向，删除文件即可重置）。
+
+## 命令行模式（CLI）
+
+与 GUI 共享同一流水线、限流口径与账本（GUI 压过的文件 CLI 自动跳过，反之亦然）：
+
+```bat
+:: 目录递归压缩到新目录，导出报告
+LosslessCompressor.exe --cli D:\photos --mode to-directory --dst D:\out --report D:\out\report.md
+
+:: JPEG 全部无损转码为 JXL（存量实测再省约 15%）
+LosslessCompressor.exe --cli D:\photos --dst D:\out --target jxl
+
+:: 覆盖原文件、禁用账本、4 线程
+LosslessCompressor.exe --cli D:\photos --mode overwrite --no-ledger --threads 4
+```
+
+- 退出码：`0` = 全部成功/跳过；`1` = 至少一个失败；`2` = 参数错误（可被计划任务判断）
+- 双击 exe 不会进入 CLI（会弹窗提示用法）；必须从命令行启动
+- `--target` 只能配合 `--mode to-directory`（转换不能覆盖原文件，与 GUI 同规则）
+
 ## 系统要求
 
 - Windows 10 / 11 x64
 - 无需安装 Python（绿色版自带运行时）
 - 整个 `dist/LosslessCompressor` 目录一起分发，**不要只拷 exe**
+- 分发目录约 **128 MB**；构建时自动产出 7z 发布包约 **30 MB**
+  （已裁掉软件 OpenGL 渲染器、未使用的 Qt 网络/图片插件、翻译文件与 vendor 死重）
+- 对比参考：caesium 发布包 28.7MB、Krokiet 全后端 27.4MB——同量级
 
 ## 从源码运行
 
 ```powershell
-# 1. 依赖（国内镜像）
+# 1. 运行时依赖（国内镜像）
 pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 
-# 2. 以可编辑模式安装本项目
+# 2. 仅开发/打包时需要（pytest、pyinstaller 等）
+pip install -r requirements-dev.txt -i https://mirrors.aliyun.com/pypi/simple/
+
+# 3. 以可编辑模式安装本项目
 pip install -e . --no-deps --no-build-isolation
 
-# 3. 运行
+# 4. 运行
 python -m lossless_compressor.app
 ```
 
@@ -209,6 +294,7 @@ Get-Content "$env:TEMP\lc_selftest.log"
 | `jpegtran.exe` + `jpeg62.dll`（libjpeg-turbo 3.2.1） | BSD-3-Clause / IJG 双许可 | `vendor/engines` | ✅ 在用 | JPEG 无损优化 |
 | `gifsicle.exe` 1.93 | **GPL-2.0-or-later** | `vendor/engines` | ✅ 在用 | GIF 无损优化 |
 | `avifenc.exe`（libavif 1.4.2） | Apache-2.0 | `vendor/engines` | ✅ 在用 | AVIF 真无损 |
+| `cjxl.exe` + `djxl.exe`（libjxl 0.13.0） | BSD-3-Clause | `vendor/engines` | ✅ 在用 | JPEG→JXL 无损转码与可逆性校验 |
 | `oxipng.exe` 8.0.0 | MIT / Apache-2.0 | `vendor/engines` | ❌ **当前未调用** | 随包备用（PNG 现在走 pyoxipng 轮子） |
 | `cwebp.exe`（libwebp 1.2.1） | BSD-3-Clause | `vendor/engines` | ❌ **当前未调用** | 随包备用（WebP 现在走 Pillow） |
 

@@ -4,8 +4,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
-from ..core.errors import EngineError
-
 
 @dataclass(frozen=True)
 class EngineResult:
@@ -34,9 +32,7 @@ DEFAULT_LEVELS: dict[str, int] = {
     "webp": 2,
     "bmp": 2,
     "tiff": 2,
-    "psd": 2,
     "jp2": 2,
-    "ico": 2,
     "heif": 2,
     "heic": 2,
     "avif": 2,

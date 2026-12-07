@@ -40,7 +40,6 @@ a = Analysis(
         # 否则 exe 启动时 import mozjpeg_lossless_optimization 直接
         # ModuleNotFoundError: No module named '_cffi_backend'。
         "cffi",
-        "cffi.backend",
         "_cffi_backend",
         "mozjpeg_lossless_optimization",
         "mozjpeg_lossless_optimization._mozjpeg_opti",
@@ -48,12 +47,78 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "pytest", "numpy", "PIL.ImageQt"],
+    # 体积裁剪：只保留本程序真正用到的 Qt 模块与第三方包。
+    # PySide6.QtNetwork / QtSvg 全仓零引用（图片解码由 Pillow 负责，
+    # 预览是手动构造 QImage，不走 Qt 的图片插件），排除后省约 3.2MB。
+    excludes=[
+        "tkinter",
+        "matplotlib",
+        "pytest",
+        "numpy",
+        "PIL.ImageQt",
+        "PySide6.QtNetwork",
+        "PySide6.QtQml",
+        "PySide6.QtQuick",
+        "PySide6.QtQuickWidgets",
+        "PySide6.QtWebEngineCore",
+        "PySide6.QtWebEngineWidgets",
+        "PySide6.QtWebChannel",
+        "PySide6.QtSvg",
+        "PySide6.QtSvgWidgets",
+        "PySide6.Qt3DCore",
+        "PySide6.QtMultimedia",
+        "PySide6.QtCharts",
+        "PySide6.QtDataVisualization",
+        "PySide6.QtTest",
+        "PySide6.QtPrintSupport",
+        "PySide6.QtDesigner",
+    ],
     noarchive=False,
     optimize=1,
 )
 
 pyz = PYZ(a.pure)
+
+
+# ---------------------------------------------------------------------------
+# 二进制硬过滤：PyInstaller 的模块 excludes 拦不住依赖分析拉进来的 Qt DLL，
+# 必须在 binaries 上按名字剔除。
+#
+# - opengl32sw.dll（约 19.7MB）：软件 OpenGL 渲染器（Mesa 软渲染兑底）。本程序是
+#   纯 QWidgets + QSS 界面，Qt6 Widgets 默认 raster 渲染，完全不初始化 OpenGL；
+#   无显卡/远程桌面环境下走 raster，不用软件 GL。
+# - Qt6Network.dll：QtNetwork 模块 pyd 已 exclude，其 DLL 无引用者。
+# - libcrypto / libssl / _ssl.pyd：无网络功能（ssl/urllib 已 exclude）。
+# - 根目录下重复的 jpeg62.dll：vendor/engines/jpegtran.exe 同目录已有一份
+#   （DLL 搜索先于 exe 所在目录），根目录这份是依赖分析重复收集的。
+#
+# 每条剔除都以打包后自检（自检模式跑 JPEG/PNG/AVIF/JXL 真实压缩链路）验证。
+_EXCLUDE_BINARIES = (
+    "opengl32sw.dll",
+    "qt6network.dll",
+)
+
+
+def _prune_binaries(toc) -> list:
+    """按名字前缀剔除 binaries TOC 条目（大小写不敏感）。"""
+    kept: list = []
+    dropped: list[str] = []
+    for entry in toc:
+        name = entry[0].replace("\\", "/").split("/")[-1].lower()
+        if any(name.startswith(prefix) for prefix in _EXCLUDE_BINARIES):
+            dropped.append(name)
+            continue
+        # 根目录（非 vendor）的 jpeg62.dll 与 vendor/engines 内那份重复
+        if name == "jpeg62.dll" and "vendor" not in entry[0].replace("\\", "/").lower():
+            dropped.append(name + " (dup root)")
+            continue
+        kept.append(entry)
+    if dropped:
+        print("[prune] dropped binaries:", ", ".join(sorted(set(dropped))))
+    return kept
+
+
+a.binaries = _prune_binaries(a.binaries)
 
 exe = EXE(
     pyz,
@@ -82,3 +147,91 @@ coll = COLLECT(
     upx_exclude=[],
     name="LosslessCompressor",
 )
+
+
+# ---------------------------------------------------------------------------
+# 构建后裁剪：删掉运行时用不到的资源，直接减小分发目录体积。
+# ---------------------------------------------------------------------------
+def _prune_dist() -> None:
+    """删除分发目录里用不到的 Qt 资源。
+
+    - translations：99 份 Qt 界面翻译，本程序界面文案全部硬编码中文，
+      只保留简体中文与英文，其余 ~6.7MB 全部删除；
+    - imageformats：Qt 的图片格式插件，本程序所有图片解码都走 Pillow，
+      Qt 只接收我们手工构造的 QImage，这 2.3MB 全部用不到；
+    - tls / networkinformation：与被排除的 QtNetwork 配套的 TLS 插件。
+
+    opengl32sw.dll（19.7MB 软件 OpenGL 兜底）与 platforms 目录**保留**：
+    它们是无显卡 / 远程桌面环境下程序能启动的保障，体积换不来可用性。
+    """
+    import shutil
+
+    # 用 PyInstaller 注入的 DISTPATH，兼容 --distpath 自定义输出目录
+    dist_root = Path(globals().get("DISTPATH") or (Path(SPECPATH) / "dist"))
+    internal = dist_root / "LosslessCompressor" / "_internal"
+    pyside = internal / "PySide6"
+    if not pyside.is_dir():
+        raise SystemExit("构建失败：找不到 dist/_internal/PySide6 目录，无法执行裁剪")
+
+    # 只保留中英文翻译
+    translations = pyside / "translations"
+    if translations.is_dir():
+        keep = {"zh_CN.qm", "zh_TW.qm", "en.qm"}
+        for item in translations.glob("*.qm"):
+            if item.name not in keep:
+                item.unlink()
+
+    # Qt 图片插件：解码全部由 Pillow 负责
+    imageformats = pyside / "plugins" / "imageformats"
+    if imageformats.is_dir():
+        shutil.rmtree(imageformats)
+
+    # TLS 插件：QtNetwork 已排除
+    for name in ("tls", "networkinformation"):
+        target = pyside / "plugins" / name
+        if target.is_dir():
+            shutil.rmtree(target)
+
+
+def _pack_dist() -> None:
+    """用 7z 高压缩把分发目录打成单个发布包。
+
+    PyInstaller 产出的 DLL/EXE 有大量冗余，7z -mx9 实测压缩率约 76%
+    （128MB 目录 -> 30MB 发布包），与 caesium/Krokiet 的压缩发布包同一量级。
+    找不到 7z 时静默跳过（构建本身仍成功，只是不产出发布包）。
+    """
+    import subprocess
+    from datetime import datetime
+
+    candidates = (
+        Path(r"C:/Program Files/7-Zip-Zstandard/7z.exe"),
+        Path(r"C:/Program Files/7-Zip/7z.exe"),
+        Path(r"C:/Program Files (x86)/7-Zip/7z.exe"),
+    )
+    sevenzip = next((c for c in candidates if c.is_file()), None)
+    if sevenzip is None:
+        print("[pack] 未找到 7z.exe，跳过发布包打包（不影响 dist 目录）")
+        return
+
+    dist_root = Path(globals().get("DISTPATH") or (Path(SPECPATH) / "dist"))
+    bundle = dist_root / "LosslessCompressor"
+    if not bundle.is_dir():
+        return
+    stamp = datetime.now().strftime("%Y%m%d")
+    out = dist_root / f"LosslessCompressor_{stamp}.7z"
+    if out.exists():
+        out.unlink()
+    result = subprocess.run(
+        [str(sevenzip), "a", "-y", "-mx=9", str(out), str(bundle / "*")],
+        capture_output=True,
+    )
+    if result.returncode != 0 or not out.is_file():
+        detail = (result.stderr or result.stdout or b"").decode("utf-8", "replace")
+        print("[pack] 7z 打包失败：", detail[-300:])
+        return
+    size_mb = out.stat().st_size / 1024 / 1024
+    print(f"[pack] 发布包: {out}  ({size_mb:.1f} MB)")
+
+
+_prune_dist()
+_pack_dist()

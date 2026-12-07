@@ -6,9 +6,13 @@ __pycache__/
 htmlcov/
 build/
 dist/
+dist2/
 *.spec.bak
 vendor/**/*.exe
 vendor/**/*.dll
 vendor/**/*.zip
 vendor/cache/
 .superpowers/
+
+# 真实数据对比测试产物（134MB 图片，不入库）
+对比测试输出/

@@ -3,7 +3,7 @@
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 > **进度状态（2026-12-07 核对）：** Task 1–19 已全部实现并通过验收
-> （138 个测试通过、2 个按设计跳过；端到端自检通过；打包产物自检退出码 0）。
+> （231 个测试通过、2 个按设计跳过；端到端自检通过；打包产物自检退出码 0）。
 > 下方 checkbox 已按实际执行情况勾选。状态与证据以
 > [`docs/progress/STATUS.md`](../../progress/STATUS.md) 为唯一权威索引。
 

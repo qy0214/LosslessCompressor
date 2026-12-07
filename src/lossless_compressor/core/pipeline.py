@@ -8,8 +8,9 @@ from ..engines import get_engine
 from .convert import CONVERT_TARGETS, LOSSY_TARGETS, convert_bytes
 from .detect import detect_format
 from .errors import LosslessCompressorError
+from .ledger import sha256_bytes
 from .output import OutputMode, apply_output
-from .verify import verify_lossless
+from .verify import frame_count, verify_lossless
 
 
 class status:
@@ -17,6 +18,7 @@ class status:
 
     OK = "ok"
     SKIPPED_NOT_IMAGE = "skipped_not_image"
+    SKIPPED_DONE = "skipped_done"
     FAILED = "failed"
     UNSUPPORTED = "unsupported"
 
@@ -30,6 +32,9 @@ class FileResult:
     saved: int
     status: str
     message: str
+    # 可选内容哈希（want_hashes=True 时由流水线填充，供已处理账本使用）
+    input_sha256: str | None = None
+    output_sha256: str | None = None
 
 
 def _convert_file(
@@ -43,6 +48,9 @@ def _convert_file(
     write: bool,
     target_fmt: str,
     root=None,
+    quality: int = 90,
+    want_hashes: bool = False,
+    input_sha256: str | None = None,
 ) -> FileResult:
     """格式转换路径：解码 -> 目标编码 -> 落盘。"""
     target = (target_fmt or "").strip().lower()
@@ -64,7 +72,7 @@ def _convert_file(
         effective_mode = OutputMode.TO_DIRECTORY
 
     try:
-        produced = convert_bytes(original, fmt, target)
+        produced = convert_bytes(original, fmt, target, quality=quality)
     except LosslessCompressorError as exc:
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, str(exc))
     except Exception as exc:
@@ -74,9 +82,11 @@ def _convert_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, "转换未产出有效数据")
 
     lossy = target in LOSSY_TARGETS
-    if not lossy:
+    if not lossy and target != "jxl":
         # 第二道防线：跨格式转换时帧时长属于元数据而不是像素（静态目标格式承载不了
         # 动画时长），只比像素与帧数；同格式转换仍然严格比对帧时长。
+        # jxl 例外：Pillow 读不了 JXL，它的强校验（JPEG 字节级还原 / djxl 解码
+        # 像素比对）已在 convert_bytes 内部完成，这里重复跑只会误判。
         check = verify_lossless(
             original, produced, fmt=target, check_duration=(target == fmt)
         )
@@ -85,6 +95,23 @@ def _convert_file(
                 path, fmt, original_size, original_size, 0, status.FAILED,
                 f"未通过像素校验: {check.reason}",
             )
+
+    # 转换负收益保护（仅无损跨格式）：无损转换的目的是「更小的等价物」。
+    # 产物不比源小时不写盘（实测有损 WebP→JXL 无损膨胀 3 倍），
+    # 记账为 in==out，重跑自动跳过。
+    # 同格式转换（png→png）是用户显式要目标格式，即使更大也写；
+    # 有损 JPEG 目标不是等价物承诺（GUI 已标注有损），也不拦。
+    if (
+        target != fmt
+        and target not in LOSSY_TARGETS
+        and len(produced) >= original_size
+    ):
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.OK,
+            f"转换负收益：{target} 产物 ({len(produced)} B) 不小于源文件，已保留原文件",
+            input_sha256=input_sha256,
+            output_sha256=input_sha256 if want_hashes else None,
+        )
 
     if write:
         try:
@@ -97,10 +124,18 @@ def _convert_file(
 
     if lossy:
         message = f"已转换为 {target}（有损转换，未做像素一致性校验）"
+        if frame_count(original) > 1:
+            message += "；注意：动画只保留了第一帧"
+    elif target == "jxl" and fmt == "jpeg":
+        message = "已转换为 jxl（无损转码，djxl 可逐字节还原原 JPEG）"
+    elif target == "jxl":
+        message = "已转换为 jxl（像素级无损）"
     else:
         message = f"已转换为 {target}（像素级无损）"
+    out_sha = sha256_bytes(produced) if want_hashes else None
     return FileResult(
-        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, message
+        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, message,
+        input_sha256=input_sha256, output_sha256=out_sha,
     )
 
 
@@ -113,6 +148,9 @@ def process_file(
     write: bool = True,
     target_fmt: str | None = None,
     root=None,
+    quality: int = 90,
+    fmt: str | None = None,
+    want_hashes: bool = False,
 ) -> FileResult:
     """处理单个文件。任何失败都不得损坏原文件。
 
@@ -120,24 +158,42 @@ def process_file(
 
     root 非空时，输出到目录的模式会保留 src 相对 root 的目录结构，
     避免不同子目录下的同名文件写到同一目标造成互相覆盖。
+
+    fmt 非空时直接复用调用方已探测到的格式，不再重复读文件头；
+    调用方必须保证它就是该文件当前的真实格式（导入时的探测结果）。
+
+    want_hashes=True 时为 OK 结果计算输入/输出内容的 SHA-256（供已处理账本
+    记账）；哈希只在需要时计算，默认关闭避免纯开销。
     """
     path = Path(path)
-    fmt = detect_format(path)
+    fmt = fmt or detect_format(path)
     if fmt is None:
         size = path.stat().st_size
         return FileResult(path, "", size, size, 0, status.SKIPPED_NOT_IMAGE, "已跳过（非图片）")
 
     original = path.read_bytes()
     original_size = len(original)
+    input_sha256 = sha256_bytes(original) if want_hashes else None
 
     if target_fmt:
         return _convert_file(
-            path, fmt, original, original_size, mode, dst_dir, backup_dir, write, target_fmt, root
+            path, fmt, original, original_size, mode, dst_dir, backup_dir, write,
+            target_fmt, root, quality, want_hashes, input_sha256,
         )
 
     engine = get_engine(fmt)
     if engine is None:
-        return FileResult(path, fmt, original_size, original_size, 0, status.UNSUPPORTED, f"暂无 {fmt} 的无损优化路径")
+        hint = ""
+        if fmt in ("heic", "heif"):
+            hint = "；HEIC/HEIF 可转换为 PNG 或 WebP"
+        elif fmt in ("psd", "ico"):
+            hint = f"；{fmt.upper()} 重写会丢失结构或尺寸条目，可转换为 PNG"
+        elif fmt == "jxl":
+            hint = "；JXL 已是高压缩无损格式，一般无需再优化，可转换回 PNG/JPEG"
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.UNSUPPORTED,
+            f"暂无 {fmt} 的无损优化路径{hint}",
+        )
 
     try:
         produced = engine.optimize(original, fmt, level=level).data
@@ -150,9 +206,16 @@ def process_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, f"未通过像素校验: {check.reason}")
 
     if len(produced) >= original_size:
-        return FileResult(path, fmt, original_size, original_size, 0, status.OK, "无压缩空间")
+        # 没有压缩空间：产物就是原图，输入/输出哈希相同，账本照样可以记账
+        return FileResult(
+            path, fmt, original_size, original_size, 0, status.OK, "无压缩空间",
+            input_sha256=input_sha256, output_sha256=input_sha256,
+        )
 
     if write:
         apply_output(path, produced, dst_dir, mode, backup_dir, root=root)
 
-    return FileResult(path, fmt, original_size, len(produced), original_size - len(produced), status.OK, "")
+    return FileResult(
+        path, fmt, original_size, len(produced), original_size - len(produced), status.OK, "",
+        input_sha256=input_sha256, output_sha256=sha256_bytes(produced) if want_hashes else None,
+    )

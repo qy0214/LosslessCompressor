@@ -6,11 +6,11 @@ from PIL import Image
 from lossless_compressor.core.convert import (
     CONVERT_TARGETS,
     LOSSY_TARGETS,
-    _isobmff_bit_depth,
     _jp2_bit_depth,
     available_targets,
     convert_bytes,
 )
+from lossless_compressor.core.isobmff import isobmff_bit_depth
 from lossless_compressor.core.errors import (
     LosslessCompressorError,
     UnsupportedFormatError,
@@ -182,7 +182,7 @@ def _pixi_container(bits: tuple[int, ...], byte1: int = 8, byte2: int = 0x00) ->
 
 
 def test_convert_targets_and_lossy_markers():
-    assert CONVERT_TARGETS == ("png", "webp", "jpeg", "avif")
+    assert CONVERT_TARGETS == ("png", "webp", "jpeg", "avif", "jxl")
     assert LOSSY_TARGETS == ("jpeg",)
 
 
@@ -458,25 +458,25 @@ def test_pipeline_rejects_16bit_tiff_without_producing_file(tmp_path):
 
 def test_av1c_10bit_is_parsed_as_10():
     """av1C：byte2 的 bit6 = high_bitdepth -> 10 位。"""
-    assert _isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
+    assert isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
 
 
 def test_av1c_12bit_is_parsed_as_12():
     """av1C：byte2 的 bit5 = twelve_bit -> 12 位。"""
-    assert _isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
-    assert _isobmff_bit_depth(_av1c_container(8, 0x20)) == 12
+    assert isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
+    assert isobmff_bit_depth(_av1c_container(8, 0x20)) == 12
 
 
 @pytest.mark.parametrize("level_byte", [8, 13, 15])
 def test_av1c_8bit_never_uses_seq_level_idx_as_depth(level_byte):
     """seq_level_idx_0 变化时，8 位 av1C 必须始终解析成 8 位。"""
-    assert _isobmff_bit_depth(_av1c_container(level_byte, 0x00)) == 8
+    assert isobmff_bit_depth(_av1c_container(level_byte, 0x00)) == 8
 
 
 def test_av1c_real_8bit_payload_is_parsed_as_8():
     """复审员实测的真实 8 位 AVIF 的 av1C 负载。"""
     payload = bytes.fromhex("81000c0000000013")
-    assert _isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
+    assert isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
 
 
 def test_av1c_level_1_payload_is_not_misread_as_12bit():
@@ -486,18 +486,18 @@ def test_av1c_level_1_payload_is_not_misread_as_12bit():
     结果这种合法的 8 位 AVIF 被判成 12 位、对所有目标格式全被拒。
     """
     payload = bytes.fromhex("81010c0000000013")
-    assert _isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
+    assert isobmff_bit_depth(_av1c_container_from_payload(payload)) == 8
 
 
 def test_av1c_high_bitdepth_flags():
     """byte2 的 bit6 = high_bitdepth、bit5 = twelve_bit。"""
-    assert _isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
-    assert _isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
-    assert _isobmff_bit_depth(_av1c_container(8, 0x00)) == 8
+    assert isobmff_bit_depth(_av1c_container(8, 0x40)) == 10
+    assert isobmff_bit_depth(_av1c_container(8, 0x60)) == 12
+    assert isobmff_bit_depth(_av1c_container(8, 0x00)) == 8
 
 
 def test_av1c_without_marker_is_not_parsed():
-    assert _isobmff_bit_depth(_av1c_container_from_payload(bytes([0x80, 0x00, 0x0C]))) is None
+    assert isobmff_bit_depth(_av1c_container_from_payload(bytes([0x80, 0x00, 0x0C]))) is None
 
 
 def test_real_avif_written_by_pillow_is_parsed_as_8bit():
@@ -508,7 +508,7 @@ def test_real_avif_written_by_pillow_is_parsed_as_8bit():
     except Exception:  # pragma: no cover - 取决于 Pillow 是否带 AVIF 支持
         pytest.skip("本机 Pillow 不支持 AVIF 写出")
     data = buf.getvalue()
-    assert _isobmff_bit_depth(data) == 8
+    assert isobmff_bit_depth(data) == 8
     out = convert_bytes(data, "avif", "png")
     assert out[:8] == b"\x89PNG\r\n\x1a\n"
     # 跨格式：Pillow 解码静态 AVIF 会给出默认时长 1000ms，帧时长是元数据不是像素
@@ -518,7 +518,7 @@ def test_real_avif_written_by_pillow_is_parsed_as_8bit():
 
 def test_pixi_and_av1c_inconsistency_takes_the_larger_depth():
     """pixi 说 8 位、av1C 说 10 位时取 10（宁可拒绝也不放过精度损失）。"""
-    assert _isobmff_bit_depth(_pixi_container((8, 8, 8), byte1=8, byte2=0x40)) == 10
+    assert isobmff_bit_depth(_pixi_container((8, 8, 8), byte1=8, byte2=0x40)) == 10
 
 
 def test_jp2_bpcc_bit_depth_uses_minus_one_conversion():
@@ -530,3 +530,26 @@ def test_jp2_bpcc_bit_depth_uses_minus_one_conversion():
     jp2h = _box(b"jp2h", ihdr + bpcc)
     data = _box(b"jP  ", b"\x0d\x0a\x87\x0a") + _box(b"ftyp", b"jp2 " + b"\x00" * 4) + jp2h
     assert _jp2_bit_depth(data) == 16
+
+
+def test_conversion_negative_savings_keeps_original(tmp_path):
+    """转换负收益保护：产物不小于源时不写盘（有损 WebP→JXL 实测膨胀 3 倍）。"""
+    from lossless_compressor.core.output import OutputMode
+    from lossless_compressor.core.pipeline import process_file
+    from tests.fixtures import encode, make_image
+
+    src = tmp_path / "tiny.png"
+    data = encode(make_image("RGB", (1, 1), variant=3), "PNG")
+    src.write_bytes(data)
+    original_size = src.stat().st_size
+
+    result = process_file(
+        src, OutputMode.TO_DIRECTORY, dst_dir=tmp_path / "o", target_fmt="avif"
+    )
+    # 1x1 PNG 仅 ~70B，AVIF 容器 overhead 远大于此 => 必触发负收益保护
+    assert result.status == "ok", result.message
+    assert "负收益" in result.message, result.message
+    assert result.original_size == original_size
+    assert result.saved == 0
+    assert result.new_size == result.original_size
+    assert not (tmp_path / "o").exists() or not list((tmp_path / "o").rglob("*")),         "负收益时不得写盘"

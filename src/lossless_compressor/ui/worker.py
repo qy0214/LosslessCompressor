@@ -18,6 +18,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from ..core.detect import detect_format
+from ..core.ledger import ProcessedLedger, config_fp, should_skip, sha256_file
 from ..core.output import OutputMode
 from ..core.pipeline import FileResult, process_file, status
 
@@ -34,6 +35,17 @@ def worker_threads() -> int:
 def png_semaphore() -> int:
     """PNG 任务的并发上限。oxipng 内部已多线程，需限流避免过度订阅。"""
     return max(1, _cpu_count() // 4)
+
+
+# 超过这个大小视为「大文件」。处理单个大文件时内存占用与文件体积成正比
+# （读入的字节 + 解码后的像素 + 产物副本可能同时存在），
+# 8 个线程同时处理超大 TIFF/PSD 会把内存打满。
+LARGE_FILE_BYTES = 64 * 1024 * 1024
+
+
+def large_file_semaphore() -> int:
+    """大文件任务的并发上限：大文件内存占用大，必须串行化处理。"""
+    return 1
 
 
 class _Batch:
@@ -77,8 +89,15 @@ class _Task(QRunnable):
         emit,
         lock: threading.Semaphore,
         batch: _Batch,
+        large_lock: threading.Semaphore | None = None,
         target_fmt: str | None = None,
         root=None,
+        fmt: str = "",
+        quality: int = 90,
+        use_ledger: bool = False,
+        ledger: ProcessedLedger | None = None,
+        cfg: str = "",
+        started_emit=None,
     ) -> None:
         super().__init__()
         self.index = index
@@ -89,11 +108,22 @@ class _Task(QRunnable):
         self.level = level
         self.target_fmt = target_fmt
         self.root = root
+        self.fmt = fmt
+        self.quality = quality
         self._emit = emit
+        self._started_emit = started_emit
         self._lock = lock
+        self._large_lock = large_lock
         self._batch = batch
+        self._use_ledger = use_ledger
+        self._ledger = ledger
+        self._cfg = cfg
 
     def run(self) -> None:
+        # 实时状态：任务真正开始处理前先亮灯。emit 是跨线程 Signal，
+        # 排队投递到主线程，不涉及锁，放在 try 外安全。
+        if self._started_emit is not None:
+            self._started_emit(self.index)
         # 顶层兜底：任何异常都不能逃出 run()，
         # 否则 _on_file_done 不会被调用，整批的 inflight 降不到 0，
         # finished 永不发出，界面会永久卡在“处理中”。
@@ -109,27 +139,97 @@ class _Task(QRunnable):
             return None
 
         # PNG 任务需要限流：oxipng 内部已多线程，并发过高会过度订阅。
-        # 格式判定只认魔数，扩展名不参与。
-        is_png = detect_format(self.path) == "png"
-        acquired = self._lock.acquire() if is_png else False
+        # 只有「同格式 PNG 优化」会调用 oxipng；转换为 PNG 走 Pillow，不需要限流。
+        # 行里已有格式时直接复用，避免重复读文件头。
+        fmt = self.fmt or detect_format(self.path) or ""
+
+        # 已处理账本：内容哈希 + 配置指纹都命中，且产物验证通过，则直接跳过。
+        # 跳过发生在 PNG 限流与大文件限流之前：跳过的任务不占并发名额。
+        if self._use_ledger and self._ledger is not None and fmt:
+            if self._try_skip_ledger(fmt):
+                return self._skipped_result(fmt)
+
+        needs_png_lock = fmt == "png" and self.target_fmt is None
+        acquired = self._lock.acquire() if needs_png_lock else False
+
+        # 超大文件单独限流：内存占用随文件体积线性增长，
+        # 多个大文件并发会把内存打满（表现为系统变慢甚至进程被杀）。
+        large_acquired = False
+        if self._large_lock is not None and self._size() > LARGE_FILE_BYTES:
+            self._large_lock.acquire()
+            large_acquired = True
         try:
             if self._batch.is_canceled():
                 return None
             try:
-                return process_file(
-                    self.path,
-                    self.mode,
-                    dst_dir=self.dst_dir,
-                    backup_dir=self.backup_dir,
-                    level=self.level,
-                    target_fmt=self.target_fmt,
-                    root=self.root,
-                )
+                kwargs = {
+                    "dst_dir": self.dst_dir,
+                    "backup_dir": self.backup_dir,
+                    "level": self.level,
+                    "target_fmt": self.target_fmt,
+                    "root": self.root,
+                    "quality": self.quality,
+                    "fmt": fmt,
+                }
+                if self._use_ledger:
+                    # 只有启用账本时才要求哈希，关闭账本时对 process_file 零侵入
+                    kwargs["want_hashes"] = True
+                result = process_file(self.path, self.mode, **kwargs)
             except Exception as exc:  # 单个文件失败不能影响整批
                 return self._failed_result(exc)
+            if (
+                self._use_ledger
+                and self._ledger is not None
+                and result.status == status.OK
+                and result.input_sha256
+                and result.output_sha256
+            ):
+                self._ledger.record(
+                    self._cfg,
+                    result.input_sha256,
+                    result.output_sha256,
+                    self.path,
+                    result.saved,
+                )
+            return result
         finally:
+            if large_acquired and self._large_lock is not None:
+                self._large_lock.release()
             if acquired:
                 self._lock.release()
+
+    def _skipped_result(self, fmt: str) -> FileResult:
+        """账本命中的跳过结果：行状态可见、计入进度，但不做任何处理。"""
+        size = self._size()
+        return FileResult(
+            path=self.path,
+            fmt=fmt,
+            original_size=size,
+            new_size=size,
+            saved=0,
+            status=status.SKIPPED_DONE,
+            message="已跳过（账本命中：该配置下已处理且结果未变）",
+        )
+
+    def _try_skip_ledger(self, fmt: str) -> bool:
+        """账本命中则返回 True（调用方直接返回跳过结果）。任何读取异常都按未命中处理。"""
+        try:
+            self._ledger.load()
+            content_sha = sha256_file(self.path)
+            if should_skip(
+                self._ledger,
+                self._cfg,
+                content_sha,
+                self.path,
+                self.mode,
+                dst_dir=self.dst_dir,
+                root=self.root,
+                target_fmt=self.target_fmt,
+            ):
+                return True
+        except OSError:
+            return False
+        return False
 
     def _failed_result(self, exc: BaseException) -> FileResult:
         size = self._size()
@@ -162,11 +262,13 @@ class CompressWorker(QObject):
     """后台批量处理。
 
     信号：
+        file_started(int)       行号：任务开始处理时发出（实时状态展示）
         file_done(int, object)  行号, FileResult
         progress(int, int)      已完成数, 总数
         finished()              当前批次结束（含被取消）时发出，且至多一次
     """
 
+    file_started = Signal(int)
     file_done = Signal(int, object)
     progress = Signal(int, int)
     finished = Signal()
@@ -177,8 +279,10 @@ class CompressWorker(QObject):
         self._pool.setMaxThreadCount(worker_threads())
         self._state_lock = threading.Lock()
         self._png_lock = threading.Semaphore(png_semaphore())
+        self._large_lock = threading.Semaphore(large_file_semaphore())
         self._batch_seq = 0
         self._current: _Batch | None = None
+        self._ledger = ProcessedLedger()
 
     # -- 对外接口 ---------------------------------------------------------
     def cancel(self) -> None:
@@ -200,17 +304,28 @@ class CompressWorker(QObject):
         backup_dir=None,
         level: int = 2,
         target_fmt: str | None = None,
+        quality: int = 90,
+        use_ledger: bool = False,
     ) -> None:
         """提交一批任务。
 
-        items 的元素支持两种形状：
-            (行号, 路径)          —— root=None，输出到目录时平铺
-            (行号, 路径, 根目录)  —— root 用于保留输出时的相对目录结构
+        items 的元素支持三种形状：
+            (行号, 路径)                  —— root=None，输出到目录时平铺
+            (行号, 路径, 根目录)          —— root 用于保留输出时的相对目录结构
+            (行号, 路径, 根目录, 格式)    —— 复用导入时已探测的格式，避免重复读文件
+
+        use_ledger=True 时启用已处理账本：内容哈希与配置指纹命中的文件直接跳过，
+        失败/取消/新文件照常处理，因此天然支持断点续跑。
 
         新批次会取代旧批次：旧批次 drain 时静默结算，
         不会污染新批次的 file_done / progress。
         """
         items = list(items)
+        cfg = ""
+        if use_ledger:
+            self._ledger.load()
+            cfg = config_fp(mode, level, target_fmt, quality, dst_dir)
+        self._use_ledger = bool(use_ledger)
         with self._state_lock:
             self._batch_seq += 1
             batch = _Batch(self._batch_seq, len(items))
@@ -224,6 +339,7 @@ class CompressWorker(QObject):
             index, path = item[0], item[1]
             # root 是按文件的：不同文件可能来自不同的导入根目录
             root = item[2] if len(item) > 2 else None
+            fmt = item[3] if len(item) > 3 else ""
             task = _Task(
                 index,
                 path,
@@ -234,8 +350,15 @@ class CompressWorker(QObject):
                 self._on_file_done,
                 self._png_lock,
                 batch,
+                self._large_lock,
                 target_fmt,
                 root,
+                fmt,
+                quality,
+                use_ledger,
+                self._ledger,
+                cfg,
+                started_emit=self.file_started.emit,
             )
             self._pool.start(task)
 
@@ -260,6 +383,8 @@ class CompressWorker(QObject):
             self.file_done.emit(index, result)
         self.progress.emit(completed, total)
         if drained:
+            if self._use_ledger:
+                self._ledger.flush()
             self.finished.emit()
 
     def _drain(self, batch: _Batch) -> None:

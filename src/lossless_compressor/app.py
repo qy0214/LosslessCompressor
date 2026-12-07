@@ -6,6 +6,7 @@ import sys
 from PySide6.QtWidgets import QApplication
 
 from .ui.main_window import MainWindow
+from .ui.theme import apply_theme
 
 
 def main() -> int:
@@ -13,7 +14,9 @@ def main() -> int:
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)
+    app.setOrganizationName("LosslessCompressor")
     app.setApplicationName("无损图片压缩大师")
+    apply_theme(app)
     window = MainWindow()
     window.show()
     return int(app.exec())
