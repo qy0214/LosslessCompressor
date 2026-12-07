@@ -995,3 +995,30 @@ def test_main_window_shows_running_status_mid_batch(qapp, tmp_path, monkeypatch)
     assert _wait_for(fin, 20000)
     _pump_row(win, 0)
     assert win.model.row_at(0).status == status.OK
+
+
+def test_main_window_settings_persist(qapp, tmp_path, monkeypatch):
+    """设置持久化：修改配置 -> 关窗保存 -> 新窗口恢复。"""
+    from PySide6.QtCore import QSettings
+
+    from lossless_compressor.ui.main_window import MainWindow
+
+    # conftest 已把 LOSSLESS_COMPRESSOR_SETTINGS 指到本测试的 tmp_path，
+    # 天然隔离；再清一次保证从零开始
+    QSettings().clear()
+
+    win = MainWindow()
+    win.mode_combo.setCurrentIndex(0)  # 覆盖原文件
+    win.set_output_dir(str(tmp_path / "custom_out"))
+    win.skip_done_check.setChecked(False)
+    win._save_settings()
+
+    # 新窗口应恢复
+    win2 = MainWindow()
+    try:
+        assert win2.mode_combo.currentIndex() == 0
+        assert win2._dst_dir == tmp_path / "custom_out"
+        assert win2.skip_done_check.isChecked() is False
+    finally:
+        # 清理本测试的设置文件（ini 已由 conftest 隔离到 tmp_path）
+        QSettings().clear()

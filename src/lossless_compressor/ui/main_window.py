@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self.worker.finished.connect(self._on_finished)
 
         self.setAcceptDrops(True)
+        self._restore_settings()
         self.statusBar().showMessage("就绪")
 
     # -- 界面构建 ---------------------------------------------------------
@@ -727,13 +728,70 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(folder)])
 
     def closeEvent(self, event) -> None:
-        """关闭窗口前停掉后台扫描，避免 QThread 随窗口析构导致崩溃。"""
+        """关闭窗口前停掉后台扫描并保存设置。"""
         self._scan_token += 1
         for scanner in list(self._scanners):
             scanner.cancel()
             scanner.wait(5000)
         self._scanners.clear()
+        self._save_settings()
         super().closeEvent(event)
+
+    # -- 设置持久化 ---------------------------------------------------------
+    _SETTINGS_KEY = "ui/settings"
+
+    @staticmethod
+    def _new_settings():
+        """QSettings 实例。
+
+        显式 ini 文件路径（可用 LOSSLESS_COMPRESSOR_SETTINGS 环境变量重定向）：
+        组织名/应用名不再影响落盘位置——便携部署与测试隔离都靠它。
+        与账本的 LOSSLESS_COMPRESSOR_LEDGER 同一套哲学。
+        """
+        import os
+
+        from PySide6.QtCore import QSettings
+
+        override = os.getenv("LOSSLESS_COMPRESSOR_SETTINGS")
+        if override:
+            return QSettings(override, QSettings.Format.IniFormat)
+        base = os.getenv("LOCALAPPDATA")
+        root = Path(base) if base else Path.home() / "AppData" / "Local"
+        ini = root / "LosslessCompressor" / "settings.ini"
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        return QSettings(str(ini), QSettings.Format.IniFormat)
+
+    def _save_settings(self) -> None:
+        """记住上次的输出模式/目录/目标格式/档位/账本开关，下次启动免重配。"""
+        settings = self._new_settings()
+        settings.beginGroup(self._SETTINGS_KEY)
+        settings.setValue("mode_index", self.mode_combo.currentIndex())
+        settings.setValue("dst_dir", str(self._dst_dir) if self._dst_dir else "")
+        settings.setValue("fmt_index", self.fmt_combo.currentIndex())
+        settings.setValue("jpeg_quality", self.quality_spin.value())
+        settings.setValue("skip_done", self.skip_done_check.isChecked())
+        settings.endGroup()
+
+    def _restore_settings(self) -> None:
+        """启动时恢复上次设置；无历史记录时保持默认值。"""
+        settings = self._new_settings()
+        settings.beginGroup(self._SETTINGS_KEY)
+        mode_index = settings.value("mode_index", -1, type=int)
+        if 0 <= mode_index < self.mode_combo.count():
+            self.mode_combo.setCurrentIndex(mode_index)
+        dst = settings.value("dst_dir", "", type=str)
+        if dst:
+            self.set_output_dir(dst)
+        fmt_index = settings.value("fmt_index", -1, type=int)
+        if 0 <= fmt_index < self.fmt_combo.count():
+            self.fmt_combo.setCurrentIndex(fmt_index)
+        quality = settings.value("jpeg_quality", -1, type=int)
+        if 1 <= quality <= 100:
+            self.quality_spin.setValue(quality)
+        skip_done = settings.value("skip_done", None)
+        if skip_done is not None:
+            self.skip_done_check.setChecked(skip_done in (True, "true", "1"))
+        settings.endGroup()
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasUrls():

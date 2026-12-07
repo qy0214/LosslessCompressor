@@ -275,8 +275,64 @@ def _selftest() -> int:
     return 0
 
 
+def _attach_parent_console() -> bool:
+    """把 console=False 的 GUI 进程附加到父控制台，让 --cli 的输出可见。
+
+    Windows 规则：GUI 子系统 exe 从 cmd 启动时不占控制台，print 到的
+    stdout 无处可去。AttachConsole(ATTACH_PARENT_PROCESS) 挂回父控制台后，
+    必须重开 stdout/stderr 指向 CONOUT$，Python 的 print 才能落到屏幕。
+    双击启动时没有父控制台，返回 False（由调用方用弹窗提示）。
+    """
+    if sys.platform != "win32":
+        return True
+    # stdout 已有效（管道重定向 / 继承的控制台 / mintty pty）：直接用，
+    # 不要 AttachConsole——对已连接控制台的进程调用会返回 ERROR_ACCESS_DENIED。
+    if sys.stdout is not None:
+        return True
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    # 双击 exe：无 stdout。若 Windows 控制台宿主已给进程分配了 conhost
+    # （如从开始菜单的快捷方式带参数），重定向到 CONOUT$ 即可。
+    ATTACH_PARENT_PROCESS = -1
+    if not kernel32.AttachConsole(ATTACH_PARENT_PROCESS):
+        return False
+    # 标准句柄需重置，否则已有句柄值指向无效设备
+    kernel32.SetStdHandle(-11, None)  # STD_OUTPUT_HANDLE
+    kernel32.SetStdHandle(-12, None)  # STD_ERROR_HANDLE
+    try:
+        sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1, closefd=False)
+        sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1, closefd=False)
+    except OSError:
+        return False
+    return True
+
+
 def main() -> int:
-    """启动 GUI（或自检），返回进程退出码。"""
+    """启动 GUI（或自检 / CLI），返回进程退出码。"""
+    if "--cli" in sys.argv:
+        if not _attach_parent_console():
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                "CLI 模式需要从命令行启动。用法示例：\n\n"
+                "LosslessCompressor.exe --cli D:\\photos --mode to-directory "
+                "--dst D:\\out --target jxl",
+                "无损图片压缩大师",
+                0x10,
+            )
+            return 2
+        from lossless_compressor.core.cli import run_cli
+
+        try:
+            return run_cli([a for a in sys.argv[1:] if a != "--cli"])
+        finally:
+            # 离开父控制台：避免打印残留冻结当前 shell 的提示符
+            import ctypes
+
+            ctypes.windll.kernel32.FreeConsole()
+
     if os.environ.get(SELFTEST_ENV) == "1":
         try:
             return _selftest()

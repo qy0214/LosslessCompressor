@@ -22,6 +22,12 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
   - **JPEG → JXL 无损转码**（cjxl 直转字节，不走重编码）：实测已优化存量
     再省约 15%，djxl 可逐字节还原原 JPEG；转换时内建还原校验，不可逆则拒绝产出。
 - **拖拽导入**，支持文件夹递归导入。
+- **逐文件实时进度**：任务开始时行状态实时变「压缩中…」（并发集合可见），
+  状态列按语义着色（成功绿 / 失败红 / 跳过灰）。
+- **批次报告导出**：一键导出 Markdown 报告（汇总 + 逐文件明细，失败行加粗标注）。
+- **保留文件时间戳**：输出文件的 mtime 沿用源文件（归档场景里 mtime 就是元数据）。
+- **CLI 模式**：与 GUI 共享账本与流水线，可挂计划任务无人值守批量（见下文）。
+- **设置持久化**：输出模式/目录/目标格式/账本开关自动记住，下次启动免重配。
 - **PNG 任务并发**上限为 `max(1, CPU 逻辑核数 // 4)`，避免把机器压满。
 - JPEG 优先用 libjpeg-turbo `jpegtran`；mozjpeg 只是**可选**回退，
   它缺席时不影响程序启动与 jpegtran 主路径。
@@ -151,13 +157,33 @@ ICC 决定颜色**。丢掉它们，用户看到的就是「照片方向反了 /
 账本位置：`%LOCALAPPDATA%\\LosslessCompressor\\processed_ledger.jsonl`
 （可用环境变量 `LOSSLESS_COMPRESSOR_LEDGER` 重定向，删除文件即可重置）。
 
+## 命令行模式（CLI）
+
+与 GUI 共享同一流水线、限流口径与账本（GUI 压过的文件 CLI 自动跳过，反之亦然）：
+
+```bat
+:: 目录递归压缩到新目录，导出报告
+LosslessCompressor.exe --cli D:\photos --mode to-directory --dst D:\out --report D:\out\report.md
+
+:: JPEG 全部无损转码为 JXL（存量实测再省约 15%）
+LosslessCompressor.exe --cli D:\photos --dst D:\out --target jxl
+
+:: 覆盖原文件、禁用账本、4 线程
+LosslessCompressor.exe --cli D:\photos --mode overwrite --no-ledger --threads 4
+```
+
+- 退出码：`0` = 全部成功/跳过；`1` = 至少一个失败；`2` = 参数错误（可被计划任务判断）
+- 双击 exe 不会进入 CLI（会弹窗提示用法）；必须从命令行启动
+- `--target` 只能配合 `--mode to-directory`（转换不能覆盖原文件，与 GUI 同规则）
+
 ## 系统要求
 
 - Windows 10 / 11 x64
 - 无需安装 Python（绿色版自带运行时）
 - 整个 `dist/LosslessCompressor` 目录一起分发，**不要只拷 exe**
-- 分发目录约 **142 MB**（已裁掉未使用的 Qt 网络 / SVG 模块、
-  多语言翻译文件与 Qt 图片插件；图片解码全部由 Pillow 负责）
+- 分发目录约 **128 MB**；构建时自动产出 7z 发布包约 **30 MB**
+  （已裁掉软件 OpenGL 渲染器、未使用的 Qt 网络/图片插件、翻译文件与 vendor 死重）
+- 对比参考：caesium 发布包 28.7MB、Krokiet 全后端 27.4MB——同量级
 
 ## 从源码运行
 
