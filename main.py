@@ -218,6 +218,37 @@ def _selftest() -> int:
                 f"converted={len(avif_converted)} bytes"
             )
 
+        # 4b-2) JXL 链路：JPEG -> JXL 无损转码（字节级可逆）+ PNG -> JXL 编码。
+        # convert_bytes 内部已完成 djxl 强校验（还原不一致会直接失败），
+        # 这里再验证产物魔数能被 detect_format 识别，防止探测链路回归。
+        cjxl_tool = paths.find_tool("cjxl")
+        _emit(f"[selftest] cjxl = {cjxl_tool}")
+        if cjxl_tool is None or paths.find_tool("djxl") is None:
+            _emit("[selftest] jxl = SKIP (cjxl/djxl 不可用)")
+        else:
+            from lossless_compressor.core.convert import convert_bytes as _cv
+            from lossless_compressor.core.detect import detect_format as _det
+
+            jxl_path = tmp / "selftest.jxl"
+            try:
+                jxl_from_jpeg = _cv(jpeg_original, "jpeg", "jxl")
+                jxl_from_png = _cv(png_original, "png", "jxl")
+            except Exception as exc:
+                _fail(f"JXL 转换失败: {type(exc).__name__}: {exc}")
+                return 1
+            if not jxl_from_jpeg or not jxl_from_png:
+                _fail("JXL 产物为空")
+                return 1
+            jxl_path.write_bytes(jxl_from_jpeg)
+            if _det(jxl_path) != "jxl":
+                _fail("JXL 产物魔数无法被 detect_format 识别")
+                return 1
+            _emit(
+                f"[selftest] jxl output={jxl_path} from_jpeg={len(jxl_from_jpeg)} bytes "
+                f"(jpeg {len(jpeg_original)}) from_png={len(jxl_from_png)} bytes "
+                f"(png {len(png_original)})"
+            )
+
         # 4c) mozjpeg 回退路径是否在打包产物里可用（依赖 cffi/_cffi_backend 被打包）
         try:
             import mozjpeg_lossless_optimization as mlo

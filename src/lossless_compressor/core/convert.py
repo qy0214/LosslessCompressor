@@ -18,13 +18,14 @@ from pathlib import Path
 from PIL import Image, ImageSequence
 
 from . import metadata
+from . import jxl as jxl_codec
 from .errors import EngineError, UnsupportedFormatError, VerificationFailedError
 from .isobmff import isobmff_bit_depth
 from .paths import find_tool, run_hidden
 from .verify import verify_lossless
 
 # 支持的转换目标格式。
-CONVERT_TARGETS = ("png", "webp", "jpeg", "avif")
+CONVERT_TARGETS = ("png", "webp", "jpeg", "avif", "jxl")
 
 # 目标格式本身即有损，无法做像素级一致性校验。
 LOSSY_TARGETS = ("jpeg",)
@@ -46,10 +47,12 @@ _32BIT_MODES = ("I", "F")
 
 
 def available_targets() -> list[str]:
-    """当前可用的转换目标。AVIF 仅在 libavif 原生库可用时包含。"""
+    """当前可用的转换目标。AVIF/JXL 仅在原生工具可用时包含。"""
     targets: list[str] = []
     for name in CONVERT_TARGETS:
         if name == "avif" and find_tool("avifenc") is None:
+            continue
+        if name == "jxl" and not jxl_codec.is_jxl_available():
             continue
         targets.append(name)
     return targets
@@ -387,6 +390,17 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
             "AVIF 真无损需要 libavif 原生库（avifenc），当前未安装。"
             "已禁用该格式，以免产出有损文件冒充无损。"
         )
+    if target == "jxl" and not jxl_codec.is_jxl_available():
+        raise UnsupportedFormatError(
+            "JXL 真无损需要 libjxl 原生库（cjxl + djxl），当前未安装。"
+            "已禁用该格式，以免产出有损文件冒充无损。"
+        )
+
+    # JPEG → JXL 直转路径：不走「解码→重编码」，cjxl 直接转码 JPEG 字节
+    # （jbrd 保留原始数据），校验是 djxl 还原后的逐字节比对，比像素校验更强。
+    # 必须放在位深闸门/解码之前：JPEG 固定 8 位且不解码，无精度风险。
+    if target == "jxl" and src_fmt == "jpeg":
+        return jxl_codec.transcode_jpeg(data)
 
     # 位深闸门（先于解码）：显式解析源文件位深，确证不了就不敢声称无损。
     depth = _source_bit_depth(data, src_fmt)
@@ -419,6 +433,11 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
         # 直接拒绝，避免静默只保留第一帧。
         raise UnsupportedFormatError("动画图转换为 AVIF 暂不支持（会丢失其余帧），已拒绝")
 
+    if target == "jxl" and len(frames) > 1:
+        # cjxl 的动画编码需要帧序列封装，当前链路只支持单张：
+        # 直接拒绝，避免静默只保留第一帧。
+        raise UnsupportedFormatError("动画图转换为 JXL 暂不支持（会丢失其余帧），已拒绝")
+
     src_meta = metadata.read(data)
 
     if target == "png":
@@ -427,6 +446,12 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
         produced = _encode_webp(frames, durations, src_meta)
     elif target == "jpeg":
         produced = _encode_jpeg(frames, quality, src_meta)
+    elif target == "jxl":
+        # 位图 → JXL：PNG 中转（无损保存解码结果）；EXIF/ICC 由 cjxl 从
+        # PNG 块自动提取（v0.13 无 --exif 参数，实测往返保留）。
+        # jxl_codec.encode_png 内部已用 djxl 做过像素级校验，直接返回。
+        png_mid = _encode_png(frames, durations, {})
+        return jxl_codec.encode_png(png_mid)
     else:
         produced = _encode_avif(frames, src_meta)
 

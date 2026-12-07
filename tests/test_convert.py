@@ -182,7 +182,7 @@ def _pixi_container(bits: tuple[int, ...], byte1: int = 8, byte2: int = 0x00) ->
 
 
 def test_convert_targets_and_lossy_markers():
-    assert CONVERT_TARGETS == ("png", "webp", "jpeg", "avif")
+    assert CONVERT_TARGETS == ("png", "webp", "jpeg", "avif", "jxl")
     assert LOSSY_TARGETS == ("jpeg",)
 
 

@@ -38,6 +38,7 @@ ENGINES = VENDOR / "engines"
 SUMS_FILE = VENDOR / "SHA256SUMS"
 
 LIBAVIF_VERSION = "v1.4.2"
+LIBJXL_VERSION = "v0.13.0"
 
 # 清单条目统一使用相对 vendor/ 的路径（engines/xxx），便于 sha256sum -c 直接使用
 ENGINE_PREFIX = "engines/"
@@ -67,6 +68,31 @@ ASSETS: dict[str, dict] = {
         "members": ("avifenc.exe",),
         # 归档内的 DLL 一并释放：avifenc.exe 依赖同目录的 avif.dll，缺 DLL 无法启动
         "with_dlls": True,
+    },
+    # libjxl 官方 Windows 静态构建：提供 cjxl.exe（JPEG→JXL 无损转码）
+    # 与 djxl.exe（转换校验的硬依赖，没有 djxl 就无法证明产物无损）。
+    "jxl-x64-windows-static.zip": {
+        "urls": [
+            (
+                "https://github.com/libjxl/libjxl/releases/download/"
+                f"{LIBJXL_VERSION}/jxl-x64-windows-static.zip"
+            ),
+        ],
+        # 期望 SHA-256：来自 GitHub Release 官方 API 的 asset digest 字段
+        #   GET https://api.github.com/repos/libjxl/libjxl/releases/tags/v0.13.0
+        #   -> "name": "jxl-x64-windows-static.zip"
+        #      "digest": "sha256:e394519c05ea9e5b83947f89b40afbf1ea7c631a608406c5de945a4c5bdcdcb7"
+        #      "size": 40648942
+        # 本机首次部署时下载并复核过该哈希（体积 40648942 字节一致）。
+        "sha256": (
+            "e394519c05ea9e5b83947f89b40afbf1ea7c631a608406c5de945a4c5bdcdcb7"
+        ),
+        "size": 40648942,
+        # 归档结构 x64-windows-static/bin/…，extract 按文件名匹配，
+        # 只释放 cjxl/djxl 两个 exe；其余（benchmark/exr 工具、lib/include）
+        # 是开发资料，不进 vendor。
+        "members": ("cjxl.exe", "djxl.exe"),
+        "with_dlls": False,
     },
 }
 

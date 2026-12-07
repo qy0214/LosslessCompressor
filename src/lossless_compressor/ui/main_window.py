@@ -48,6 +48,7 @@ TARGET_FMT_ITEMS = (
     ("PNG", "png"),
     ("WebP", "webp"),
     ("AVIF（需 libavif，未安装时禁用）", "avif"),
+    ("JPEG XL（无损转码，需 cjxl，未安装时禁用）", "jxl"),
     ("JPEG（有损）", "jpeg"),
 )
 

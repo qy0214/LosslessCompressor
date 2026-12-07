@@ -17,6 +17,7 @@ FORMAT_EXTENSIONS = {
     "psd": ".psd",
     "jp2": ".jp2",
     "ico": ".ico",
+    "jxl": ".jxl",
 }
 
 IMAGE_FORMATS = frozenset(FORMAT_EXTENSIONS)
@@ -54,6 +55,12 @@ def detect_format(path: Path | str) -> str | None:
 
     if head[:8] == b"\x89PNG\r\n\x1a\n":
         return "png"
+    # JPEG XL：raw codestream（FF 0A + 长度 + "JXL " 标记）或 ISOBMFF 容器
+    # （00 00 00 0C "JXL " 0D 0A 87 0A）。
+    if head[:12] == b"\x00\x00\x00\x0cJXL \r\n\x87\n":
+        return "jxl"
+    if head[:2] == b"\xff\x0a" and head[6:10] == b"JXL ":
+        return "jxl"
     if head[:3] == b"\xff\xd8\xff":
         return "jpeg"
     if head[:6] in (b"GIF87a", b"GIF89a"):

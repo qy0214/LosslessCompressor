@@ -82,9 +82,11 @@ def _convert_file(
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, "转换未产出有效数据")
 
     lossy = target in LOSSY_TARGETS
-    if not lossy:
+    if not lossy and target != "jxl":
         # 第二道防线：跨格式转换时帧时长属于元数据而不是像素（静态目标格式承载不了
         # 动画时长），只比像素与帧数；同格式转换仍然严格比对帧时长。
+        # jxl 例外：Pillow 读不了 JXL，它的强校验（JPEG 字节级还原 / djxl 解码
+        # 像素比对）已在 convert_bytes 内部完成，这里重复跑只会误判。
         check = verify_lossless(
             original, produced, fmt=target, check_duration=(target == fmt)
         )
@@ -107,6 +109,10 @@ def _convert_file(
         message = f"已转换为 {target}（有损转换，未做像素一致性校验）"
         if frame_count(original) > 1:
             message += "；注意：动画只保留了第一帧"
+    elif target == "jxl" and fmt == "jpeg":
+        message = "已转换为 jxl（无损转码，djxl 可逐字节还原原 JPEG）"
+    elif target == "jxl":
+        message = "已转换为 jxl（像素级无损）"
     else:
         message = f"已转换为 {target}（像素级无损）"
     out_sha = sha256_bytes(produced) if want_hashes else None
@@ -165,6 +171,8 @@ def process_file(
             hint = "；HEIC/HEIF 可转换为 PNG 或 WebP"
         elif fmt in ("psd", "ico"):
             hint = f"；{fmt.upper()} 重写会丢失结构或尺寸条目，可转换为 PNG"
+        elif fmt == "jxl":
+            hint = "；JXL 已是高压缩无损格式，一般无需再优化，可转换回 PNG/JPEG"
         return FileResult(
             path, fmt, original_size, original_size, 0, status.UNSUPPORTED,
             f"暂无 {fmt} 的无损优化路径{hint}",

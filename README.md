@@ -18,7 +18,9 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
   重复批量时自动跳过（实测重跑 13 个文件从 16s 降到 0.03s），长批次中断后重启可续跑；
   文件被修改或换用其它压缩配置时仍会正常处理。开关在工具栏
   「跳过已处理（断点续跑）」，默认开启。
-- **格式转换**：PNG、WebP、JPEG、AVIF。
+- **格式转换**：PNG、WebP、JPEG、AVIF、JPEG XL。
+  - **JPEG → JXL 无损转码**（cjxl 直转字节，不走重编码）：实测已优化存量
+    再省约 15%，djxl 可逐字节还原原 JPEG；转换时内建还原校验，不可逆则拒绝产出。
 - **拖拽导入**，支持文件夹递归导入。
 - **PNG 任务并发**上限为 `max(1, CPU 逻辑核数 // 4)`，避免把机器压满。
 - JPEG 优先用 libjpeg-turbo `jpegtran`；mozjpeg 只是**可选**回退，
@@ -38,11 +40,17 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | ICO | ❌ 无（重写会改尺寸条目集合） | ✅（转 PNG） | Pillow 仅解码 |
 | HEIC / HEIF | ❌ 无（无无损重写路径） | ✅（转 PNG / WebP） | `pillow-heif` 仅解码 |
 | AVIF | ✅（需 `vendor/engines/avifenc.exe`，缺失时禁用） | ✅ | libavif 原生库 |
+| JXL | ❌ 无（已是高压缩无损格式） | ✅ | `vendor/engines/cjxl.exe + djxl.exe`（libjxl） |
 
 > **PSD / ICO / HEIC 为什么没有无损优化**：程序**不会**用「能写出来」冒充「无损」。
 > - **PSD**：Pillow 没有 PSD 写入器，且任何重写都会压平图层结构；
 > - **ICO**：Pillow 只暴露最大的一帧，重写会改变 ICONDIR 里的尺寸集合（多尺寸图标会丢图）；
 > - **HEIC / HEIF**：没有可靠的无损重写路径（10/12 位 HEIC 会被静默截断成 8 位）。
+>
+> **JPEG → JXL 是转码而不是重编码**：cjxl 直接吃 JPEG 字节，jbrd 框保留原始
+> 数据，djxl 能逐字节还原原 JPEG（EXIF/ICC/XMP 本就是 JPEG 字节的一部分）。
+> 转换时内建还原校验：还原结果与输入逐字节不一致则拒绝产出。
+> 注意：浏览器对 JXL 支持有限，看图工具需装 JXL 扩展或用 XnView/IrfanView 等。
 >
 > 这三种格式会被标记为「**不支持**」，**原文件一个字节都不会动**；
 > 需要的话请用**格式转换**把它们导出成 PNG。
