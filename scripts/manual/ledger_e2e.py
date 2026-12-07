@@ -1,4 +1,4 @@
-"""已处理账本端到端验证：run1 建账 + 压缩，run2 验证跨进程续跑跳过。
+﻿"""已处理账本端到端验证：run1 建账 + 压缩，run2 验证跨进程续跑跳过。
 
 用法: .venv/Scripts/python.exe ledger_e2e.py run1|run2
 两次运行共享同一个账本与输出目录（模拟「中断后重启程序继续」）。
@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

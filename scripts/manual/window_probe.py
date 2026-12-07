@@ -1,4 +1,4 @@
-"""检测：批量压缩期间不得新出现控制台窗口进程。
+﻿"""检测：批量压缩期间不得新出现控制台窗口进程。
 
 Windows 上 jpegtran/gifsicle/avifenc 是控制台程序，
 普通 subprocess 启动会为每个子进程弹一个黑框。

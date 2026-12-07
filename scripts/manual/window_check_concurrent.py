@@ -1,4 +1,4 @@
-"""并发批量压缩窗口探针：模拟 UI 真实批量链路，验证不弹控制台窗口。
+﻿"""并发批量压缩窗口探针：模拟 UI 真实批量链路，验证不弹控制台窗口。
 
 复用生产代码 CompressWorker（QThreadPool，worker_threads() 个线程），
 覆盖 jpegtran（JPEG）、pyoxipng（PNG）、gifsicle（GIF）、avifenc（AVIF）
@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

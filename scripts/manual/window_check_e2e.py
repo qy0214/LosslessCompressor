@@ -1,4 +1,4 @@
-"""端到端批量弹窗验证（GUI 父进程 pythonw）。
+﻿"""端到端批量弹窗验证（GUI 父进程 pythonw）。
 
 用法: pythonw window_check_e2e.py bare|hidden
   bare   : 把四个引擎模块的 run_hidden 换成裸 subprocess.run，复现修复前的弹窗
@@ -18,7 +18,7 @@ from pathlib import Path
 import ctypes
 from ctypes import wintypes
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

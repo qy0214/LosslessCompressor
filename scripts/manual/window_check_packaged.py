@@ -1,4 +1,4 @@
-"""打包产物（dist/dist2 exe）弹窗验证。
+﻿"""打包产物（dist/dist2 exe）弹窗验证。
 
 用法: pythonw window_check_packaged.py <exe路径> <标签>
 跑产物自检模式（LOSSLESS_COMPRESSOR_SELFTEST=1，不开主窗口，

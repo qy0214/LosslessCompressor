@@ -1,7 +1,7 @@
-import sys, time, threading, subprocess
+﻿import sys, time, threading, subprocess
 from pathlib import Path
-sys.path.insert(0, r"D:\软件\图片压缩大师\LosslessCompressor\src")
-sys.path.insert(0, r"D:\软件\图片压缩大师\LosslessCompressor")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import window_probe
 
 from lossless_compressor.core.pipeline import process_file

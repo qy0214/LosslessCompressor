@@ -1,4 +1,4 @@
-"""GUI 父进程（pythonw，无控制台）下的弹窗鉴别测试——宽口径版。
+﻿"""GUI 父进程（pythonw，无控制台）下的弹窗鉴别测试——宽口径版。
 
 Windows 规则：
 - 控制台父进程（python.exe / Git Bash）spawn 控制台子进程 -> 子进程继承父控制台，不弹窗；
@@ -23,7 +23,7 @@ from pathlib import Path
 import ctypes
 from ctypes import wintypes
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 

@@ -1,6 +1,6 @@
-import sys, time, threading, subprocess, tempfile
+﻿import sys, time, threading, subprocess, tempfile
 from pathlib import Path
-sys.path.insert(0, r"D:\软件\图片压缩大师\LosslessCompressor")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import window_probe
 
 # 对照组：裸 subprocess.run（修复前的写法），应弹出控制台窗口
