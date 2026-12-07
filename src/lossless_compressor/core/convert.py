@@ -278,7 +278,11 @@ def _encode_png(
 ) -> bytes:
     """编码为 PNG（PNG 本身无损）。"""
     prepared = [_to_png_mode(frame) for frame in frames]
-    kwargs: dict[str, object] = {"format": "PNG", **metadata.pillow_kwargs(meta)}
+    # PNG 写器不接受 xmp=，XMP 单独以 iTXt 块写入。
+    kwargs: dict[str, object] = {
+        "format": "PNG",
+        **metadata.pillow_kwargs(meta, include_xmp=False),
+    }
     buf = io.BytesIO()
     try:
         if len(prepared) == 1:
@@ -293,7 +297,11 @@ def _encode_png(
             )
     except Exception as exc:
         raise EngineError(f"PNG 编码失败: {exc}") from exc
-    return buf.getvalue()
+    out = buf.getvalue()
+    xmp = meta.get("xmp")
+    if xmp:
+        out = metadata.embed_png_xmp(out, xmp)
+    return out
 
 
 def _encode_webp(
@@ -447,10 +455,10 @@ def convert_bytes(data: bytes, src_fmt: str, target_fmt: str, quality: int = 90)
     elif target == "jpeg":
         produced = _encode_jpeg(frames, quality, src_meta)
     elif target == "jxl":
-        # 位图 → JXL：PNG 中转（无损保存解码结果）；EXIF/ICC 由 cjxl 从
-        # PNG 块自动提取（v0.13 无 --exif 参数，实测往返保留）。
-        # jxl_codec.encode_png 内部已用 djxl 做过像素级校验，直接返回。
-        png_mid = _encode_png(frames, durations, {})
+        # 位图 → JXL：PNG 中转（无损保存解码结果 + 元数据）；EXIF/ICC/XMP
+        # 由 cjxl 从 PNG 块自动提取（v0.13 无 --exif 参数）。
+        # jxl_codec.encode_png 内部已用 djxl 做过像素与元数据校验，直接返回。
+        png_mid = _encode_png(frames, durations, src_meta)
         return jxl_codec.encode_png(png_mid)
     else:
         produced = _encode_avif(frames, src_meta)

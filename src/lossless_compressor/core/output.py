@@ -26,6 +26,10 @@ class OutputMode(enum.Enum):
 # 锁只覆盖写盘段（毫秒~几十毫秒），压缩才是瓶颈，吞吐不受影响。
 _NAME_LOCK = threading.Lock()
 
+# 备份写入同样需要串行化：多个任务/重跑同时把同一源文件复制到同一备份目录时，
+# 「检测是否存在 -> 选名 -> 复制」必须原子化，否则会互相覆盖首份原始备份。
+_BACKUP_LOCK = threading.Lock()
+
 
 def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None) -> Path:
     """计算输出目标路径。
@@ -67,6 +71,29 @@ def plan_output(src, dst_dir, mode, backup_dir=None, root=None, target_fmt=None)
             raise LosslessCompressorError(f"未知的目标格式: {target_fmt}")
         target = target.with_suffix(ext)
     return target
+
+
+def _backup_destination(src_path: Path, backup_dir: Path) -> Path | None:
+    """为备份选择一个不会覆盖既有原始副本的路径。
+
+    已存在同名备份且内容与当前源文件相同 => 无需重复复制，返回 None；
+    内容不同 => 依次尝试 ``<stem>-1<suffix>``、``<stem>-2<suffix>``…
+    必须在 _BACKUP_LOCK 内调用（与复制段串行，消除 TOCTOU）。
+    """
+    candidate = backup_dir / src_path.name
+    if not candidate.exists():
+        return candidate
+    try:
+        if candidate.is_file() and _sha256_of(candidate) == _sha256_of(src_path):
+            return None  # 同一份内容已经备份过
+    except OSError:
+        pass
+    serial = 0
+    while True:
+        serial += 1
+        candidate = backup_dir / f"{src_path.stem}-{serial}{src_path.suffix}"
+        if not candidate.exists():
+            return candidate
 
 
 def write_atomic(target: Path, data: bytes) -> None:
@@ -161,7 +188,10 @@ def apply_output(src, data, dst_dir, mode, backup_dir=None, root=None, target_fm
             backup_dir = src_path.parent / "_backup"
         backup_dir = Path(backup_dir)
         backup_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_path, backup_dir / src_path.name)
+        with _BACKUP_LOCK:
+            backup_path = _backup_destination(src_path, backup_dir)
+            if backup_path is not None:
+                shutil.copy2(src_path, backup_path)
 
     # 必须在覆盖之前读源时间戳；TO_DIRECTORY 模式下源文件不会被改写，
     # 但同样要在写盘前取好，统一一条路径。

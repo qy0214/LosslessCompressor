@@ -41,7 +41,7 @@ Windows 桌面批量图片压缩工具。对图片做**像素级无损**压缩�
 | GIF | ✅ gifsicle | — | `vendor/engines/gifsicle.exe` |
 | WebP | ✅（`lossless=True, exact=True`） | ✅ | Pillow |
 | BMP | ✅ | — | Pillow |
-| TIFF | ✅（多页 TIFF 保留全部页） | — | Pillow |
+| TIFF | ✅（多页 TIFF 保留全部页与 DPI） | — | Pillow |
 | PSD | ❌ 无（重写会压平图层） | ✅（转 PNG） | Pillow 仅解码 |
 | ICO | ❌ 无（重写会改尺寸条目集合） | ✅（转 PNG） | Pillow 仅解码 |
 | HEIC / HEIF | ❌ 无（无无损重写路径） | ✅（转 PNG / WebP） | `pillow-heif` 仅解码 |
@@ -116,9 +116,12 @@ ICC 决定颜色**。丢掉它们，用户看到的就是「照片方向反了 /
 因此程序对元数据有明确要求：
 
 - **同格式优化**：候选结果若丢失或改变了原始的 EXIF / ICC / XMP，**直接弃用该候选**；
+- **TIFF 同格式优化**：DPI 等描述性标签原样保留，不会出现「打印尺寸变成 1 DPI」；
+  Orientation 在 Pillow 解码时已烘焙进像素，重编码不再写回，避免查看器二次旋转；
 - **JPEG**：优先用 `jpegtran -copy all` 保留标记，失败时回退到不复制标记的参数
   （此时元数据校验不通过，结果等同「保留原文件」）；
-- **WebP / PNG / AVIF 转换**：显式透传 `exif` / `icc_profile` / `xmp`；
+- **WebP / PNG / AVIF / JXL 转换**：显式透传 `exif` / `icc_profile` / `xmp`
+  （PNG 的 XMP 写入标准 iTXt 块，JXL 写入容器元数据盒并在转换后回读校验）；
 - **动画转 JPEG**：JPEG 承载不了动画，**只保留第一帧**，结果消息里会明确提示。
 
 另外，**位深与尺寸也参与校验**：16 位图被截断成 8 位、或者 1×2 被写成 2×1

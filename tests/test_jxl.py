@@ -4,7 +4,7 @@
 1. detect_format 必须认两种 JXL 魔数（raw codestream / ISOBMFF 容器）；
 2. JPEG → JXL 是**字节级可逆转码**（cjxl jbrd），转换内建 djxl 还原校验，
    还原不一致直接拒绝——绝不产出不可逆的 JXL 冒充无损；
-3. PNG → JXL 走 PNG 中转 + djxl 解回像素级比对，EXIF/XMP/ICC 参数注入；
+3. PNG → JXL 走 PNG 中转 + djxl 解回像素级比对，EXIF/XMP 写入容器元数据盒、ICC 由 cjxl 保留并校验；
 4. 动画图 → JXL 显式拒绝（避免静默只保留第一帧）；
 5. JXL 源文件没有无损优化引擎：必须报 UNSUPPORTED 且给出提示，不能失败或假装成功；
 6. cjxl/djxl 缺失时目标整体禁用（与 AVIF 的「禁用而非降级」哲学一致）。
@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,25 @@ def test_jpeg_to_jxl_transcode_is_reversible():
     assert detect_format(probe) == "jxl"
 
 
+def test_jpeg_to_jxl_rejects_non_reversible_transcode(monkeypatch):
+    """djxl 还原字节与输入不一致时必须拒绝：守卫不能只是写着好看。"""
+    from lossless_compressor.core import jxl as jxl_module
+    from lossless_compressor.core.errors import VerificationFailedError
+
+    monkeypatch.setattr(jxl_module, "find_cjxl", lambda: "cjxl")
+    monkeypatch.setattr(jxl_module, "find_djxl", lambda: "djxl")
+
+    def fake_run(cmd, timeout=None):
+        # cjxl 产出伪 JXL；djxl 还原出与输入不同的字节。
+        Path(cmd[-1]).write_bytes(b"JXL-FAKE" if "cjxl" in str(cmd[0]) else b"DIFFERENT")
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(jxl_module, "run_hidden", fake_run)
+
+    with pytest.raises(VerificationFailedError):
+        jxl_module.transcode_jpeg(b"ORIGINAL-JPEG-BYTES")
+
+
 @requires_jxl
 def test_jpeg_to_jxl_pipeline_result(tmp_path: Path):
     """pipeline 层：JPEG→JXL 的 FileResult 文案与输出扩展名。"""
@@ -117,17 +137,23 @@ def test_png_to_jxl_pixel_lossless():
 
 
 @requires_jxl
-def test_png_to_jxl_preserves_exif(tmp_path: Path):
-    """带 EXIF 的 PNG→JXL：--exif 参数注入必须被 cjxl 接受（非 0 退出即失败）。"""
+def test_png_to_jxl_preserves_exif_and_xmp():
+    """带 EXIF/XMP 的 PNG→JXL：元数据必须真的进到容器里，不能只看转换成功。"""
+    from lossless_compressor.core import metadata
+    from lossless_compressor.core.jxl import read_container_metadata
+
     img = make_image("RGB", (48, 32))
     exif = img.getexif()
     exif[0x010F] = "TestMaker"  # Make
+    xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>jxl-audit</x:xmpmeta>"
     buf = io.BytesIO()
     img.save(buf, "PNG", exif=exif.tobytes())
-    data = buf.getvalue()
+    data = metadata.embed_png_xmp(buf.getvalue(), xmp)
 
     produced = convert_bytes(data, "png", "jxl")
-    assert produced
+    restored = read_container_metadata(produced)
+    assert restored.get("exif") == metadata.read(data).get("exif")
+    assert restored.get("xmp") == xmp
 
 
 # --------------------------------------------------------------------------

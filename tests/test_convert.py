@@ -10,6 +10,7 @@ from lossless_compressor.core.convert import (
     available_targets,
     convert_bytes,
 )
+from lossless_compressor.core import metadata
 from lossless_compressor.core.isobmff import isobmff_bit_depth
 from lossless_compressor.core.errors import (
     LosslessCompressorError,
@@ -179,6 +180,39 @@ def _pixi_container(bits: tuple[int, ...], byte1: int = 8, byte2: int = 0x00) ->
     pixi = _box(b"pixi", b"\x00\x00\x00\x00" + bytes([len(bits)]) + bytes(bits))
     av1c = _box(b"av1C", bytes([0x81, byte1, byte2]) + b"\x00" * 3)
     return _box(b"ftyp", b"avif" + b"\x00" * 8) + av1c + pixi
+
+
+def _jpeg_with_xmp() -> tuple[bytes, bytes]:
+    """带 EXIF + XMP 的 JPEG，返回 (字节, XMP)。"""
+    exif = Image.Exif()
+    exif[274] = 6
+    xmp = b"<x:xmpmeta xmlns:x='adobe:ns:meta/'>audit-xmp</x:xmpmeta>"
+    img = make_image("RGB", (32, 32))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=92, exif=exif.tobytes(), xmp=xmp)
+    return buf.getvalue(), xmp
+
+
+def test_jpeg_to_png_keeps_xmp():
+    """README 承诺 PNG 转换显式透传 XMP：必须写进标准 iTXt 块。"""
+    src, xmp = _jpeg_with_xmp()
+    assert metadata.read(src).get("xmp") == xmp
+    out = convert_bytes(src, "jpeg", "png")
+    assert metadata.read(out).get("xmp") == xmp
+
+
+def test_jpeg_to_webp_keeps_xmp():
+    src, xmp = _jpeg_with_xmp()
+    out = convert_bytes(src, "jpeg", "webp")
+    assert metadata.read(out).get("xmp") == xmp
+
+
+def test_png_xmp_survives_png_to_png():
+    xmp = b"<x:xmpmeta>roundtrip</x:xmpmeta>"
+    src = metadata.embed_png_xmp(_png_bytes(), xmp)
+    assert metadata.read(src).get("xmp") == xmp
+    out = convert_bytes(src, "png", "png")
+    assert metadata.read(out).get("xmp") == xmp
 
 
 def test_convert_targets_and_lossy_markers():

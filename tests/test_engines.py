@@ -1,4 +1,7 @@
+import io
+
 import pytest
+from PIL import Image
 
 from tests.fixtures import encode, make_animated_gif, make_image
 
@@ -76,6 +79,34 @@ def test_raster_optimization_is_lossless(fmt: str):
     src = encode(make_image("RGB", (64, 64)), fmt)
     out = optimize_raster(src, fmt.lower())
     assert verify_lossless(src, out).identical is True
+
+
+def test_tiff_optimization_keeps_dpi_and_visual_orientation():
+    """TIFF 重编码必须保留 DPI，且方向不能被二次旋转。
+
+    Pillow 解码时会把 Orientation 烘焙进像素（200x100 + 方向 6 -> 100x200）；
+    因此重编码不能再写回 Orientation，否则查看器会再转一次。
+    """
+    from lossless_compressor.core.verify import verify_lossless
+    from lossless_compressor.engines.raster import optimize_raster
+
+    img = make_image("RGB", (200, 100))
+    exif = Image.Exif()
+    exif[274] = 6  # Orientation：顺时针旋转 90°
+    src = encode(
+        img, "TIFF", compression="tiff_lzw", dpi=(300, 300), exif=exif.tobytes()
+    )
+
+    out = optimize_raster(src, "tiff")
+    assert len(out) < len(src), "样本必须真的被重写，否则测不到标签丢失"
+
+    # 解码后的像素与尺寸必须一致：方向已被烘焙进像素，不能再靠标签转一次。
+    check = verify_lossless(src, out)
+    assert check.identical, check.reason
+
+    with Image.open(io.BytesIO(out)) as restored:
+        assert restored.info.get("dpi") == pytest.approx((300.0, 300.0))
+        assert restored.tag_v2.get(274) in (None, 1), "不得写回会导致二次旋转的 Orientation"
 
 
 def test_avif_engine_reports_availability():

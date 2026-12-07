@@ -107,6 +107,35 @@ def test_apply_output_overwrite_replaces_content(tmp_path: Path):
     assert src.read_bytes() == b"new"
 
 
+def test_backup_second_run_does_not_overwrite_first_backup(tmp_path: Path):
+    """重跑「覆盖并备份」时，第一次的原始副本必须保留，不能被已优化文件顶掉。"""
+    src = tmp_path / "a.png"
+    src.write_bytes(b"original")
+    backup = tmp_path / "_backup"
+
+    apply_output(src, b"optimized-1", None, OutputMode.OVERWRITE_WITH_BACKUP, backup)
+    src.write_bytes(b"optimized-1")  # 模拟上一轮已经覆盖过源文件
+    apply_output(src, b"optimized-2", None, OutputMode.OVERWRITE_WITH_BACKUP, backup)
+
+    assert (backup / "a.png").read_bytes() == b"original"
+    assert (backup / "a-1.png").read_bytes() == b"optimized-1"
+    assert src.read_bytes() == b"optimized-2"
+
+
+def test_backup_does_not_duplicate_identical_content(tmp_path: Path):
+    """同一份内容已经备份过时不再生成 a-1、a-2 之类的冗余副本。"""
+    src = tmp_path / "a.png"
+    src.write_bytes(b"original")
+    backup = tmp_path / "_backup"
+
+    apply_output(src, b"optimized-1", None, OutputMode.OVERWRITE_WITH_BACKUP, backup)
+    src.write_bytes(b"original")  # 用户还原了原文件，再跑一次
+    apply_output(src, b"optimized-2", None, OutputMode.OVERWRITE_WITH_BACKUP, backup)
+
+    assert (backup / "a.png").read_bytes() == b"original"
+    assert not (backup / "a-1.png").exists()
+
+
 def test_apply_output_backup_keeps_original(tmp_path: Path):
     src = tmp_path / "a.png"
     src.write_bytes(b"old")

@@ -21,6 +21,44 @@ _SAVE_KWARGS: dict[str, dict[str, object]] = {
     "tiff": {"format": "TIFF", "compression": "tiff_deflate"},
 }
 
+# TIFF 中属于「描述性元数据」、重编码时必须原样带走的标签。
+# 不含 StripOffsets / RowsPerStrip / Compression 等结构标签：那些由编码器重建。
+# 也不含 274=Orientation：Pillow 解码 TIFF 时已经把方向烘焙进像素（会转置尺寸），
+# 再写回 Orientation 会让查看器二次旋转。像素本身已经保持了正确朝向。
+_TIFF_METADATA_TAGS = (
+    269,    # DocumentName
+    270,    # ImageDescription
+    271,    # Make
+    272,    # Model
+    282,    # XResolution
+    283,    # YResolution
+    296,    # ResolutionUnit
+    305,    # Software
+    306,    # DateTime
+    315,    # Artist
+    316,    # HostComputer
+    33432,  # Copyright
+    700,    # XMP
+    33723,  # IPTC/NAA
+    34675,  # ICC Profile
+)
+
+
+def _tiff_metadata_kwargs(src: Image.Image) -> dict[str, object]:
+    """复制 TIFF 的描述性标签与 ICC；读不到标签时返回空字典。"""
+    kwargs: dict[str, object] = {}
+    try:
+        tags = src.tag_v2
+    except (AttributeError, TypeError):
+        tags = {}
+    tiffinfo = {tag: tags[tag] for tag in _TIFF_METADATA_TAGS if tag in tags}
+    if tiffinfo:
+        kwargs["tiffinfo"] = tiffinfo
+    icc = src.info.get("icc_profile")
+    if isinstance(icc, (bytes, bytearray)) and icc:
+        kwargs["icc_profile"] = bytes(icc)
+    return kwargs
+
 
 def _frames_of(src: Image.Image) -> list[Image.Image]:
     """逐帧复制；多页 TIFF 不能只保存第一页。"""
@@ -35,12 +73,16 @@ def optimize_raster(data: bytes, fmt: str, level: int = 2) -> bytes:
 
     try:
         src = Image.open(io.BytesIO(data))
+        # 必须在 load() 之前取标签：Pillow 解码 TIFF 后会把 Orientation 等标签
+        # 从 tag_v2 里移除，之后再读就永远拿不到。
+        tiff_meta = _tiff_metadata_kwargs(src) if fmt == "tiff" else {}
         src.load()
         frames = _frames_of(src)
     except Exception as exc:
         raise EngineError(f"{fmt} 解析失败: {exc}") from exc
 
     kwargs = dict(_SAVE_KWARGS[fmt])
+    kwargs.update(tiff_meta)
     buf = io.BytesIO()
     try:
         if len(frames) == 1:

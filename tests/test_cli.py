@@ -91,6 +91,20 @@ def test_cli_skips_non_images_and_reports(tmp_path: Path):
     assert "a.jpg" in text
 
 
+def test_cli_returns_1_when_a_file_fails(tmp_path: Path):
+    """至少一个文件失败时退出码必须是 1（供计划任务判断），不能默默返回 0。"""
+    src = tmp_path / "in"
+    src.mkdir()
+    # 以 BM 开头但不是合法位图：会被识别为 bmp 然后解析失败。
+    (src / "broken.bmp").write_bytes(b"BM" + b"\x00" * 30)
+    ledger = tmp_path / "ledger.jsonl"
+
+    r = _run_cli([str(src), "--mode", "overwrite"], ledger)
+
+    assert r.returncode == 1, r.stderr
+    assert "失败" in r.stdout
+
+
 def test_cli_exit_code_semantics(tmp_path: Path):
     """参数错误 -> 2；全部非图片 -> 0。"""
     # 缺 --dst
