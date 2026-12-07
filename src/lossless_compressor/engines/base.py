@@ -12,6 +12,8 @@ from dataclasses import dataclass
 class EngineResult:
     data: bytes
     saved: int
+    verified: bool = False
+    """引擎是否已在内部完成逐像素校验。为 True 时流水线不再重复校验。"""
 
 
 class Engine(ABC):

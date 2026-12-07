@@ -60,51 +60,75 @@ def _optimize_with_jpegtran(data: bytes) -> bytes | None:
 
 
 def _optimize_with_mozjpeg(data: bytes) -> bytes | None:
-    """mozjpeg 回退路径。
+    """mozjpeg 优先路径。
 
     mozjpeg-lossless-optimization 依赖 cffi，是**可选**依赖：
     必须在函数内惰性导入，否则它缺席时（PyInstaller 打包漏掉 _cffi_backend 等场景）
     整个模块在 import 期就炸掉，连 jpegtran 主路径都跟着失效。
     导入失败或执行失败都返回 None，表示「这条候选不可用」，由调用方忽略。
+
+    必须用 ``COPY_MARKERS.ALL``：默认的 ``NONE`` 会剥掉 EXIF/ICC/XMP，
+    带元数据的照片会被元数据检查淘汰，等于 mozjpeg 对这类照片完全无效。
     """
     try:
         import mozjpeg_lossless_optimization as mlo
     except ImportError:
         return None
+    kwargs: dict[str, object] = {}
+    markers = getattr(mlo, "COPY_MARKERS", None)
+    copy_all = getattr(markers, "ALL", None)
+    if copy_all is not None:
+        kwargs["copy"] = copy_all
     try:
-        return mlo.optimize(data)
+        return mlo.optimize(data, **kwargs)
+    except TypeError:
+        # 旧版本不接受 copy 关键字：退回原调用，元数据检查会兜底。
+        try:
+            return mlo.optimize(data)
+        except Exception:
+            return None
     except Exception:
         return None
 
 
+def _acceptable_candidate(
+    data: bytes, original_meta: dict[str, bytes], candidate: bytes | None
+) -> bytes | None:
+    """候选必须更小、元数据完整、且通过**一次**逐像素校验。"""
+    if candidate is None or len(candidate) >= len(data):
+        return None
+    # 元数据必须完整保留：EXIF Orientation 丢失会让照片方向改变。
+    if metadata.lost_keys(original_meta, metadata.read(candidate)):
+        return None
+    try:
+        assert_lossless(data, candidate, "jpeg")
+    except Exception:
+        return None
+    return candidate
+
+
 def optimize_jpeg(data: bytes, level: int = 2) -> bytes:
-    """对 JPEG 做无损优化。像素或元数据有任何变化都不采用该候选。"""
+    """对 JPEG 做无损优化，每个文件只做一次逐像素校验。
+
+    先用 mozjpeg（压缩率更高、进程内调用），不可用或校验失败时回退 jpegtran。
+    选中候选前只按体积与元数据筛选，最终结果校验一次；失败则尝试另一条路径。
+    """
     original_meta = metadata.read(data)
 
-    candidates: list[bytes] = []
-    jpegtran_out = _optimize_with_jpegtran(data)
-    if jpegtran_out is not None:
-        candidates.append(jpegtran_out)
-    mozjpeg_out = _optimize_with_mozjpeg(data)
-    if mozjpeg_out is not None:
-        candidates.append(mozjpeg_out)
+    chosen = _acceptable_candidate(
+        data, original_meta, _optimize_with_mozjpeg(data)
+    )
+    if chosen is not None:
+        return chosen
 
-    best = data
-    for candidate in candidates:
-        if len(candidate) >= len(best):
-            continue
-        # 元数据必须完整保留：EXIF Orientation 丢失会让照片方向改变。
-        if metadata.lost_keys(original_meta, metadata.read(candidate)):
-            continue
-        try:
-            assert_lossless(data, candidate)
-        except Exception:
-            continue
-        best = candidate
+    chosen = _acceptable_candidate(
+        data, original_meta, _optimize_with_jpegtran(data)
+    )
+    if chosen is not None:
+        return chosen
 
-    if best is data:
-        assert_lossless(data, data)
-    return best
+    assert_lossless(data, data, "jpeg")
+    return data
 
 
 class JpegEngine(Engine):
@@ -114,4 +138,6 @@ class JpegEngine(Engine):
 
     def optimize(self, data: bytes, fmt: str, level: int = 2) -> EngineResult:
         out = optimize_jpeg(data, level=level)
-        return EngineResult(data=out, saved=len(data) - len(out))
+        return EngineResult(
+            data=out, saved=len(data) - len(out), verified=True
+        )

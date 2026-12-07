@@ -209,14 +209,17 @@ def process_file(
         )
 
     try:
-        produced = engine.optimize(original, fmt, level=level).data
+        engine_result = engine.optimize(original, fmt, level=level)
+        produced = engine_result.data
     except Exception as exc:
         return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, str(exc))
 
-    # 第二道防线：引擎已校验过，这里再确认一次
-    check = verify_lossless(original, produced, fmt)
-    if not check.identical:
-        return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, f"未通过像素校验: {check.reason}")
+    # 第二道防线：引擎没有内部校验过时才由流水线校验。
+    # JPEG 引擎已在内部完成且只做一次的逐像素校验，避免重复解码 24MP 图。
+    if not engine_result.verified:
+        check = verify_lossless(original, produced, fmt)
+        if not check.identical:
+            return FileResult(path, fmt, original_size, original_size, 0, status.FAILED, f"未通过像素校验: {check.reason}")
 
     if len(produced) >= original_size:
         # 没有压缩空间：产物就是原图，输入/输出哈希相同，账本照样可以记账

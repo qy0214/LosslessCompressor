@@ -64,28 +64,33 @@ def _raw_channels(frame: Image.Image) -> tuple[str, bytes] | None:
     return None
 
 
-def _frame_of(frame: Image.Image) -> _Frame:
+def _frame_of(frame: Image.Image, mode: str = "RGBA") -> _Frame:
     try:
         duration = int(frame.info.get("duration", 0) or 0)
     except (TypeError, ValueError):
         duration = 0
     return _Frame(
         size=frame.size,
-        pixels=frame.convert("RGBA").tobytes(),
+        pixels=frame.convert(mode).tobytes(),
         duration=duration,
         raw=_raw_channels(frame),
     )
 
 
-def _load_frames(data: bytes) -> list[_Frame]:
-    """把图片解码成逐帧的尺寸 / RGBA 像素 / 原始高位深字节 / 时长。"""
+def _load_frames(data: bytes, mode: str = "RGBA") -> list[_Frame]:
+    """把图片解码成逐帧的尺寸 / 像素 / 原始高位深字节 / 时长。
+
+    mode 默认 ``RGBA``：统一带 alpha 比较，覆盖透明像素下的 RGB。
+    JPEG 没有 alpha，调用方可传 ``RGB`` 走快路径，避免 24MP 图多做一次
+    RGBA 转换与 4/3 倍的字节比较。
+    """
     _register_heif_opener()
     img = Image.open(io.BytesIO(data))
     frames: list[_Frame] = []
     for frame in ImageSequence.Iterator(img):
-        frames.append(_frame_of(frame))
+        frames.append(_frame_of(frame, mode))
     if not frames:
-        frames.append(_frame_of(img))
+        frames.append(_frame_of(img, mode))
     return frames
 
 
@@ -124,6 +129,15 @@ def frame_count(data: bytes) -> int:
         return 0
 
 
+def _pixel_mode(fmt: str | None) -> str:
+    """按格式选择比较用的像素模式。
+
+    JPEG 没有 alpha 通道，统一转 RGBA 只是白白多做一次转换和多比较 1/3 字节。
+    其他格式（含 fmt 未知）仍用 RGBA，保留透明像素下的 RGB 比较。
+    """
+    return "RGB" if fmt == "jpeg" else "RGBA"
+
+
 def verify_lossless(
     original: bytes,
     produced: bytes,
@@ -137,11 +151,11 @@ def verify_lossless(
     可以传 check_duration=False 跳过时长比对，但帧数仍然必须一致。
     """
     try:
-        src = _load_frames(original)
+        src = _load_frames(original, _pixel_mode(fmt))
     except Exception as exc:
         return VerifyResult(False, f"原始文件解码失败: {exc}", 0)
     try:
-        dst = _load_frames(produced)
+        dst = _load_frames(produced, _pixel_mode(fmt))
     except Exception as exc:
         return VerifyResult(False, f"输出文件解码失败: {exc}", 0)
 
