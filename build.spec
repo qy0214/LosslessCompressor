@@ -193,4 +193,45 @@ def _prune_dist() -> None:
             shutil.rmtree(target)
 
 
+def _pack_dist() -> None:
+    """用 7z 高压缩把分发目录打成单个发布包。
+
+    PyInstaller 产出的 DLL/EXE 有大量冗余，7z -mx9 实测压缩率约 76%
+    （128MB 目录 -> 30MB 发布包），与 caesium/Krokiet 的压缩发布包同一量级。
+    找不到 7z 时静默跳过（构建本身仍成功，只是不产出发布包）。
+    """
+    import subprocess
+    from datetime import datetime
+
+    candidates = (
+        Path(r"C:/Program Files/7-Zip-Zstandard/7z.exe"),
+        Path(r"C:/Program Files/7-Zip/7z.exe"),
+        Path(r"C:/Program Files (x86)/7-Zip/7z.exe"),
+    )
+    sevenzip = next((c for c in candidates if c.is_file()), None)
+    if sevenzip is None:
+        print("[pack] 未找到 7z.exe，跳过发布包打包（不影响 dist 目录）")
+        return
+
+    dist_root = Path(globals().get("DISTPATH") or (Path(SPECPATH) / "dist"))
+    bundle = dist_root / "LosslessCompressor"
+    if not bundle.is_dir():
+        return
+    stamp = datetime.now().strftime("%Y%m%d")
+    out = dist_root / f"LosslessCompressor_{stamp}.7z"
+    if out.exists():
+        out.unlink()
+    result = subprocess.run(
+        [str(sevenzip), "a", "-y", "-mx=9", str(out), str(bundle / "*")],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not out.is_file():
+        print("[pack] 7z 打包失败：", (result.stderr or result.stdout)[-300:])
+        return
+    size_mb = out.stat().st_size / 1024 / 1024
+    print(f"[pack] 发布包: {out}  ({size_mb:.1f} MB)")
+
+
 _prune_dist()
+_pack_dist()
