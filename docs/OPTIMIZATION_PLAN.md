@@ -236,7 +236,7 @@ deflate 级别。最终把档位映射改为：
 
 - P0 后 100 张 JPEG 样本：节省率维持 9.6% ± 0.1pp，耗时 ≤ 65 s（实际 32.3 s）；
 - PNG 默认档：耗时 ≤ 10 s（实际 8.06 s），节省率 ≥ 9.0%（实际 9.23%）；
-- 全量回归测试通过（256 passed, 2 skipped）；
+- 全量回归测试通过（262 passed, 2 skipped）；
 - 新增测试：
   - mozjpeg `copy=ALL` 保留 EXIF/ICC；
   - mozjpeg 失败时回退 jpegtran；
@@ -255,3 +255,37 @@ deflate 级别。最终把档位映射改为：
 5. P1-3 PNG 档位重划分（已完成）；
 6. 重新测 100 张样本与 500 张验证集（已完成）；
 7. P2 各项评估（均暂不实施，理由见上）。
+
+## 8. 2026-12-08 稳定性与扫描修复
+
+### 8.1 闪退根因与修复
+
+`mozjpeg-lossless-optimization` 是进程内 C 扩展：libjpeg 遇到截断 JPEG
+（`Premature end of JPEG end / DCT coefficient out of range`）会直接 `exit()`。
+这是 C 层的进程退出，`try/except`、`sys.excepthook`、`faulthandler` 都拦不住，
+表现就是压缩中途整个程序瞬间消失。
+
+修复：新增 `engines/mozjpeg_pool.py`，把 mozjpeg 放进按需启动的本地子进程池
+（环回套接字 + 随机令牌握手，一问一答协议）。子进程被 `exit()` 杀掉时，
+父进程只收到连接断开，本次优化返回「不可用」，随后回退 jpegtran；
+下一次调用会重新拉起子进程。可用 `LOSSLESS_COMPRESSOR_MOZJPEG=0` 整体禁用。
+
+回归证据：
+
+- 稳定触发闪退的真实文件 `0020.jpg`：修复前进程静默退出；修复后
+  mozjpeg 子进程被杀，父进程继续，下一个文件正常优化；
+- 同一文件走 CLI：`失败 1 / 成功 1`，报告写明「原始文件解码失败:
+  image file is truncated」，原文件未被改写；
+- 打包版自检新增「截断 JPEG 不带走主进程」检查并通过。
+
+### 8.2 大目录扫描
+
+旧扫描器用 `os.walk` + 每文件 `Path.is_file()`/`stat()` + 单线程读文件头，
+在 13 万文件上约 832 文件/s。新扫描器：
+
+1. `os.scandir` 递归，复用 Windows 目录枚举自带的文件大小，避免额外 `stat`；
+2. 线程池并行读取文件头做魔数判定（I/O 型任务，系统调用期间释放 GIL）；
+3. 进度与结果仍按批（256 个）回传主线程，避免几十万条信号压垮事件循环。
+
+实测 132,132 个文件：159 s → 32.2 s（约 4,110 文件/s）。详见
+[`BENCHMARK.md`](BENCHMARK.md)。

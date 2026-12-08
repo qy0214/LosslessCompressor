@@ -296,6 +296,16 @@ class CompressWorker(QObject):
         self._ledger = ProcessedLedger()
 
     # -- 对外接口 ---------------------------------------------------------
+    def shutdown(self, timeout_ms: int = -1) -> bool:
+        """关闭窗口/退出前调用：取消当前批次并等待所有任务真正结束。
+
+        正在处理的那个文件无法中断（外部工具调用不可中断），必须等它落盘，
+        否则会留下半截输出。返回 True 表示线程池已排空。
+        ``timeout_ms=-1`` 表示一直等。
+        """
+        self.cancel()
+        return self._pool.waitForDone(timeout_ms)
+
     def cancel(self) -> None:
         """请求取消当前批次。
 

@@ -60,33 +60,24 @@ def _optimize_with_jpegtran(data: bytes) -> bytes | None:
 
 
 def _optimize_with_mozjpeg(data: bytes) -> bytes | None:
-    """mozjpeg 优先路径。
+    """mozjpeg 优先路径（在隔离子进程中执行）。
 
-    mozjpeg-lossless-optimization 依赖 cffi，是**可选**依赖：
-    必须在函数内惰性导入，否则它缺席时（PyInstaller 打包漏掉 _cffi_backend 等场景）
-    整个模块在 import 期就炸掉，连 jpegtran 主路径都跟着失效。
-    导入失败或执行失败都返回 None，表示「这条候选不可用」，由调用方忽略。
+    绝不能在本进程内调用 mozjpeg：底层 libjpeg 遇到损坏/截断 JPEG 会直接
+    exit()，Python 捕获不到，整个程序会瞬间消失。mozjpeg_pool 用子进程
+    承载它，子进程死掉只会让本次返回 None，随后回退 jpegtran。
+
+    mozjpeg-lossless-optimization 依赖 cffi，是**可选**依赖：导入失败、
+    子进程启动失败或执行失败都返回 None，表示「这条候选不可用」。
 
     必须用 ``COPY_MARKERS.ALL``：默认的 ``NONE`` 会剥掉 EXIF/ICC/XMP，
-    带元数据的照片会被元数据检查淘汰，等于 mozjpeg 对这类照片完全无效。
+    带元数据的照片会被元数据检查淘汰（见 mozjpeg_helper）。
     """
     try:
-        import mozjpeg_lossless_optimization as mlo
+        from .mozjpeg_pool import optimize as pool_optimize
     except ImportError:
         return None
-    kwargs: dict[str, object] = {}
-    markers = getattr(mlo, "COPY_MARKERS", None)
-    copy_all = getattr(markers, "ALL", None)
-    if copy_all is not None:
-        kwargs["copy"] = copy_all
     try:
-        return mlo.optimize(data, **kwargs)
-    except TypeError:
-        # 旧版本不接受 copy 关键字：退回原调用，元数据检查会兜底。
-        try:
-            return mlo.optimize(data)
-        except Exception:
-            return None
+        return pool_optimize(data)
     except Exception:
         return None
 
@@ -110,8 +101,9 @@ def _acceptable_candidate(
 def optimize_jpeg(data: bytes, level: int = 2) -> bytes:
     """对 JPEG 做无损优化，每个文件只做一次逐像素校验。
 
-    先用 mozjpeg（压缩率更高、进程内调用），不可用或校验失败时回退 jpegtran。
-    选中候选前只按体积与元数据筛选，最终结果校验一次；失败则尝试另一条路径。
+    先用 mozjpeg（压缩率更高，在隔离子进程中执行），不可用或校验失败时回退
+    jpegtran。选中候选前只按体积与元数据筛选，最终结果校验一次；失败则尝试
+    另一条路径。
     """
     original_meta = metadata.read(data)
 

@@ -35,7 +35,9 @@ def test_jpeg_optimize_still_works_without_mozjpeg(monkeypatch):
     if find_jpegtran() is None:
         pytest.skip("本机没有 jpegtran，无法验证主路径")
 
-    monkeypatch.setitem(sys.modules, "mozjpeg_lossless_optimization", None)
+    # mozjpeg 现在在隔离子进程里运行，父进程的 sys.modules 影响不到它；
+    # 用正式开关禁用，才能真的验证 jpegtran 主路径。
+    monkeypatch.setenv("LOSSLESS_COMPRESSOR_MOZJPEG", "0")
 
     data = _jpeg_bytes()
     out = optimize_jpeg(data, level=4)

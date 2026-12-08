@@ -9,7 +9,7 @@ r"""端到端自检：混合目录批量处理，断言非图片未被触碰、�
 3. 扩展名是 .png 但内容是 JPEG 魔数的文件，按魔数判定为 jpeg 处理，
    既不当作 png，也不被跳过。
 4. 反向：扩展名是 .jpg 但内容是 PNG 魔数的文件，按魔数判定为 png。
-5. mozjpeg（可选依赖）缺席时，JPEG 优化仍必须靠 jpegtran 主路径成功且像素级无损。
+5. mozjpeg（可选依赖）禁用/缺席时，JPEG 优化仍必须靠 jpegtran 主路径成功且像素级无损。
 
 用法（任意工作目录均可）：
     .\.venv\Scripts\python.exe scripts\e2e_check.py
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import shutil
 import sys
 import tempfile
@@ -125,25 +126,25 @@ def main() -> int:
         elif res2.status != status.OK:
             failures.append(f"PNG 魔数的 .jpg 文件处理失败: {res2.status} {res2.message}")
 
-        # 7) mozjpeg 是可选依赖：它缺席时 JPEG 优化仍必须能靠 jpegtran 主路径成功
-        missing = sys.modules.get("mozjpeg_lossless_optimization", False)
-        sys.modules["mozjpeg_lossless_optimization"] = None
+        # 7) mozjpeg 是可选依赖：禁用它后 JPEG 优化仍必须能靠 jpegtran 主路径成功
+        old_flag = os.environ.get("LOSSLESS_COMPRESSOR_MOZJPEG")
+        os.environ["LOSSLESS_COMPRESSOR_MOZJPEG"] = "0"
         try:
             from lossless_compressor.engines.jpeg import optimize_jpeg
 
             jpeg_data = encode(make_image("RGB", (128, 128)), "JPEG", quality=90)
             out = optimize_jpeg(jpeg_data, level=4)
             if not out:
-                failures.append("mozjpeg 缺席时 JPEG 优化没有产出")
+                failures.append("mozjpeg 禁用时 JPEG 优化没有产出")
             elif pixels(out) != pixels(jpeg_data):
-                failures.append("mozjpeg 缺席时 JPEG 优化结果不是像素级无损")
+                failures.append("mozjpeg 禁用时 JPEG 优化结果不是像素级无损")
         except Exception as exc:
-            failures.append(f"mozjpeg 缺席时 JPEG 优化失败: {exc}")
+            failures.append(f"mozjpeg 禁用时 JPEG 优化失败: {exc}")
         finally:
-            if missing is False:
-                sys.modules.pop("mozjpeg_lossless_optimization", None)
+            if old_flag is None:
+                os.environ.pop("LOSSLESS_COMPRESSOR_MOZJPEG", None)
             else:
-                sys.modules["mozjpeg_lossless_optimization"] = missing
+                os.environ["LOSSLESS_COMPRESSOR_MOZJPEG"] = old_flag
 
         if failures:
             print("端到端自检失败:")

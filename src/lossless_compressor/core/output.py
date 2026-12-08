@@ -39,6 +39,61 @@ def _lock_path_for(directory: Path) -> Path:
     return Path(tempfile.gettempdir()) / f"lossless-compressor-{key}.lock"
 
 
+_LOCK_PREFIX = "lossless-compressor-"
+_STALE_LOCK_SECONDS = 7 * 24 * 3600
+
+
+def cleanup_stale_locks() -> int:
+    """清理临时目录里长期未使用的输出锁文件，返回删除数量。
+
+    锁文件按输出目录哈希命名，长期使用会累积（每个不同输出目录一个）。
+    只有「最后使用时间超过 7 天」且「当前没被任何进程持有」的才删除：
+    先用非阻塞文件锁确认无人持有，再删除；持有中的锁文件一律跳过。
+    任何异常都静默忽略（清理失败不影响主流程）。
+    """
+    removed = 0
+    now = time.time()
+    temp = Path(tempfile.gettempdir())
+    try:
+        candidates = list(temp.glob(f"{_LOCK_PREFIX}*.lock"))
+    except OSError:
+        return 0
+    for path in candidates:
+        try:
+            if now - path.stat().st_mtime < _STALE_LOCK_SECONDS:
+                continue
+            with path.open("a+b") as fh:
+                fh.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    except OSError:
+                        continue  # 正被其它进程使用
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:  # pragma: no cover - 产品目标是 Windows
+                    import fcntl
+
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:
+                        continue
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            path.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 @contextmanager
 def _output_lock(directory: Path):
     """进程内 + 跨进程的输出目录锁。
@@ -64,6 +119,11 @@ def _output_lock(directory: Path):
                 import fcntl
 
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            # 记录「最后使用时间」，stale 清理据此判断是否可以删除
+            try:
+                os.utime(lock_path, None)
+            except OSError:
+                pass
             try:
                 yield
             finally:

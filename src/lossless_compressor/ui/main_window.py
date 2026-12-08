@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -94,9 +95,6 @@ class MainWindow(QMainWindow):
 
         self._dst_dir: Path | None = None
         self._known_paths: set[str] = set()
-        # 文件绝对路径 -> 导入根目录（直接添加的单个文件为 None）。
-        # 根目录用于输出到新目录时保留相对目录结构，避免同名文件互相覆盖。
-        self._roots: dict[str, Path | None] = {}
         # 行号 -> 该行实际使用的输出上下文（模式/目录/目标格式）。
         # 记录下来，预览时才能反映“当时是怎么处理的”，而不是当前界面上的设置。
         self._jobs: dict[int, tuple[OutputMode, Path | None, str | None]] = {}
@@ -368,8 +366,8 @@ class MainWindow(QMainWindow):
             return str(path)
 
     def _root_for(self, row: ItemRow) -> Path | None:
-        """该文件当初是从哪个根目录导入的。"""
-        return self._roots.get(self._path_key(row.path))
+        """该文件当初是从哪个根目录导入的（输出到新目录时保留相对结构）。"""
+        return row.root
 
     def _add_one(self, path: Path, root: Path | None) -> None:
         fmt = detect_format(path)
@@ -393,7 +391,6 @@ class MainWindow(QMainWindow):
             if key in self._known_paths:
                 continue
             self._known_paths.add(key)
-            self._roots[key] = root
 
             if not fmt:
                 # 直接添加的单个非图片：不进入压缩流程，只标记跳过。
@@ -401,11 +398,12 @@ class MainWindow(QMainWindow):
                 rows.append(ItemRow(
                     path=path, fmt="", original_size=size, new_size=size, saved=0,
                     status=status.SKIPPED_NOT_IMAGE, message="已跳过（非图片）",
+                    root=root,
                 ))
             else:
                 rows.append(ItemRow(
                     path=path, fmt=fmt, original_size=size, new_size=size, saved=0,
-                    status=STATUS_PENDING, message="",
+                    status=STATUS_PENDING, message="", root=root,
                 ))
         self.model.add_rows(rows)
 
@@ -423,7 +421,6 @@ class MainWindow(QMainWindow):
         # 列表清空后旧报告无行可导
         self.act_export.setEnabled(False)
         self._known_paths.clear()
-        self._roots.clear()
         self._jobs.clear()
         self.progress.setRange(0, 0)
         self.progress.setValue(0)
@@ -544,18 +541,15 @@ class MainWindow(QMainWindow):
         row = self.model.row_at(index)
         if row is None or row.status != STATUS_PENDING:
             return
-        self.model.update_row(index, ItemRow(
-            path=row.path,
-            fmt=row.fmt,
-            original_size=row.original_size,
-            new_size=row.new_size,
-            saved=row.saved,
-            status=STATUS_RUNNING,
-            message="",
-        ))
+        # replace 保留 root 等未显式覆盖的字段（root 决定输出目录结构）
+        self.model.update_row(index, replace(row, status=STATUS_RUNNING, message=""))
 
     def _on_file_done(self, index: int, result) -> None:
-        self.model.update_row(index, ItemRow(
+        row = self.model.row_at(index)
+        if row is None:
+            return
+        self.model.update_row(index, replace(
+            row,
             path=result.path,
             fmt=result.fmt,
             original_size=result.original_size,
@@ -580,14 +574,8 @@ class MainWindow(QMainWindow):
         for index in range(self.model.rowCount()):
             row = self.model.row_at(index)
             if row is not None and row.status == STATUS_RUNNING:
-                self.model.update_row(index, ItemRow(
-                    path=row.path,
-                    fmt=row.fmt,
-                    original_size=row.original_size,
-                    new_size=row.new_size,
-                    saved=row.saved,
-                    status=STATUS_PENDING,
-                    message="",
+                self.model.update_row(index, replace(
+                    row, status=STATUS_PENDING, message=""
                 ))
         # 只要批次产出过结果行（含失败/跳过），就允许导出报告
         self.act_export.setEnabled(bool(self._collect_report_rows()))
@@ -766,12 +754,32 @@ class MainWindow(QMainWindow):
             self.add_paths([Path(folder)])
 
     def closeEvent(self, event) -> None:
-        """关闭窗口前停掉后台扫描并保存设置。"""
+        """关闭窗口前停掉后台扫描与压缩任务，并保存设置。"""
         self._scan_token += 1
         for scanner in list(self._scanners):
             scanner.cancel()
             scanner.wait(5000)
         self._scanners.clear()
+        if self._running:
+            # 正在处理：先问用户是否等待当前文件写盘完成。
+            # 外部压缩工具调用不可中断，强行关进程会留下半截输出。
+            answer = QMessageBox.question(
+                self,
+                "仍在处理中",
+                "还有文件正在处理。立即退出会中断正在写入的那个文件，"
+                "可能留下不完整的输出。\n\n是否等待当前文件写完后再退出？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.No:
+                event.ignore()
+                return
+            self.worker.cancel()
+            self._set_editing_enabled(False)
+            self.act_cancel.setEnabled(False)
+            self.statusBar().showMessage("正在等待当前文件写入完成…")
+            self.worker.shutdown(-1)
+            self._running = False
         self._save_settings()
         super().closeEvent(event)
 

@@ -252,15 +252,27 @@ def _selftest() -> int:
                 f"(png {len(png_original)})"
             )
 
-        # 4c) mozjpeg 回退路径是否在打包产物里可用（依赖 cffi/_cffi_backend 被打包）
+        # 4c) mozjpeg 隔离子进程：打包产物里必须能拉起，且损坏 JPEG 不能带走主进程
         try:
-            import mozjpeg_lossless_optimization as mlo
+            from lossless_compressor.engines.mozjpeg_pool import (
+                optimize as mozjpeg_optimize,
+            )
 
-            mozjpeg_out = mlo.optimize(jpeg_original)
-            _emit(f"[selftest] mozjpeg fallback = OK size={len(mozjpeg_out)} bytes")
+            mozjpeg_out = mozjpeg_optimize(jpeg_original)
+            if mozjpeg_out is None:
+                _emit("[selftest] mozjpeg helper = UNAVAILABLE (回退 jpegtran)")
+            else:
+                _emit(f"[selftest] mozjpeg helper = OK size={len(mozjpeg_out)} bytes")
+                # 截断一半：子进程可能被 libjpeg 的 exit() 杀死，主进程必须活着
+                bad = jpeg_original[: len(jpeg_original) // 2]
+                mozjpeg_optimize(bad)
+                if mozjpeg_optimize(jpeg_original) is None:
+                    _fail("截断 JPEG 之后 mozjpeg 子进程池没有恢复")
+                    return 1
+                _emit("[selftest] mozjpeg isolation = OK（截断 JPEG 未带走主进程）")
         except Exception as exc:
-            # 非致命：jpegtran 是主路径，mozjpeg 只是回退
-            _emit(f"[selftest] mozjpeg fallback = UNAVAILABLE ({type(exc).__name__}: {exc})")
+            # 非致命：jpegtran 是主路径，mozjpeg 只是提速路径
+            _emit(f"[selftest] mozjpeg helper = UNAVAILABLE ({type(exc).__name__}: {exc})")
 
         # 5) 把 JPEG 产物落到指定目录，便于外部核对产物存在且非空
         out_dir = os.environ.get(OUT_ENV)
@@ -313,6 +325,25 @@ def _attach_parent_console() -> bool:
 
 def main() -> int:
     """启动 GUI（或自检 / CLI），返回进程退出码。"""
+    # 隔离的 mozjpeg 子进程入口：必须在 Qt / CLI / 自检之前处理。
+    # 由 engines/mozjpeg_pool.py 拉起，参数全部走环境变量。
+    if "--mozjpeg-helper" in sys.argv:
+        from lossless_compressor.engines.mozjpeg_helper import main as helper_main
+
+        return helper_main()
+
+    from lossless_compressor.core.diagnostics import setup as setup_diagnostics
+
+    setup_diagnostics()
+
+    # 清理长期未使用的输出目录锁文件（持有中的会跳过，失败也不影响启动）
+    try:
+        from lossless_compressor.core.output import cleanup_stale_locks
+
+        cleanup_stale_locks()
+    except Exception:
+        pass
+
     if "--cli" in sys.argv:
         if not _attach_parent_console():
             import ctypes
@@ -355,7 +386,12 @@ def main() -> int:
     app.setApplicationName("无损图片压缩大师")
     window = MainWindow()
     window.show()
-    return int(app.exec())
+    code = int(app.exec())
+    # 退出前主动停掉 mozjpeg 子进程，避免留下后台进程
+    from lossless_compressor.engines.mozjpeg_pool import shutdown as shutdown_mozjpeg
+
+    shutdown_mozjpeg()
+    return code
 
 
 if __name__ == "__main__":

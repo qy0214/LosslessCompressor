@@ -27,7 +27,7 @@ _STATUS_COLORS = {
 }
 
 
-@dataclass
+@dataclass(slots=True)
 class ItemRow:
     path: Path
     fmt: str = ""
@@ -36,6 +36,9 @@ class ItemRow:
     saved: int = 0
     status: str = ""
     message: str = ""
+    # 导入根目录。输出到新目录时用来保留相对目录结构；直接添加的文件为 None。
+    # 放在行内而不是外部字典里，几十万行时能省下同等规模的 dict 开销。
+    root: Path | None = None
 
 
 class FileTableModel(QAbstractTableModel):
